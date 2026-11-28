@@ -157,6 +157,8 @@ tests/           纯 C# 自测，dotnet run 即可
 
 `Runtime/Core` 里出现任何 `UnityEngine` 都会让 CI 失败——这是有意的，保住"内核能被纯 C# 测试"这条底线。
 
+想弄清内部怎么运转（排序算法、注入时机、分帧为什么安全、改哪里），看 [`Docs/架构说明.md`](Docs/架构说明.md)。
+
 ## 自己验证
 
 ```bash
