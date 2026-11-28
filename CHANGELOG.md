@@ -2,6 +2,31 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.0] - 2026-11-28
+
+定位收窄为 Unity 专用，并补上分帧与场景宿主。
+
+### Added
+
+- 分帧执行：`BeginRun` / `RunStages(n)` / `RunNextStage` / `AbortRun` / `IsRunning` / `IsRunComplete` / `Progress`。
+- `Pipeline.StepStarted` / `StepFinished` / `RunCompleted` 三个钩子，给 Profiler 与外部逻辑挂接。
+- `PipelineHost` 组件：`[SerializeReference]` 配步骤，三种跑法（`OnStart` / `AcrossFrames` / `Manual`），生命周期跟着 GameObject 走，装配失败自动禁用组件。
+- 每步在 Profiler 里自动开采样段，名字取步骤名。
+- `StepBase` 加 `[Serializable]`，让 `[SerializeReference]` 能在面板里持有步骤实例。
+
+### Changed
+
+- 目录拆成 `Runtime/Core`（内核，零引擎依赖）与 `Runtime/Unity`（引擎层），两个 asmdef。
+- `dotnet` 只编译 `Runtime/Core`；Unity 层由 Unity 编译器负责。
+- `Setup()` 会重置分帧游标；`Dispose()` 会清空钩子。
+- 报告多一行状态：`已完成` / `进行中 x/N`。
+- `package.json` 的 `unity` 最低版本从 `2021.3` 改为 `6000.0`（实际验证版本 `6000.6.5f1`）。
+
+### Fixed
+
+- `RunNextStage()` 在本轮跑完后再调用会自动开启新一轮；现在返回 false，要重跑必须显式 `BeginRun`。
+- 步骤执行抛异常时，`LastMilliseconds` 与 `StepFinished` 仍会被更新（改用 `try/finally`）。
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

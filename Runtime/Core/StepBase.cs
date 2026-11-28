@@ -6,7 +6,11 @@ namespace FlowKit
     /// <summary>
     /// 一个步骤。生命周期分三段：Setup 一次、Run 多次、Teardown 一次。
     /// 依赖在 Declare 里声明，声明是纯记录，不碰数据。
+    ///
+    /// 标 [Serializable] 是为了让 Unity 的 [SerializeReference] 能在 Inspector 里
+    /// 把步骤当对象引用保存下来。这个特性在 mscorlib 里，不引入引擎依赖。
     /// </summary>
+    [Serializable]
     public abstract class StepBase
     {
         internal Pipeline _owner;

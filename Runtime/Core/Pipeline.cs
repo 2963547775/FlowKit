@@ -9,21 +9,47 @@ namespace FlowKit
     /// 一次完整运行的实例。只有三样东西：步骤表、值表、图。
     /// 不是单例，想开几套就 new 几套，互相不共享任何状态。
     ///
-    /// 用法：Add → SetContext → Setup → Run → Dispose。
+    /// 两种跑法：
+    ///   一口气跑完   Add → Setup → Run
+    ///   分多帧跑     Add → Setup → BeginRun → 每帧 RunStages(n)，直到 IsRunComplete
     /// </summary>
     public sealed class Pipeline : IDisposable
     {
         private readonly List<StepBase> _steps = new List<StepBase>();
         private readonly Dictionary<SlotBase, object> _values = new Dictionary<SlotBase, object>();
         private readonly Dictionary<SlotBase, StepBase> _producers = new Dictionary<SlotBase, StepBase>();
+        private readonly Stopwatch _sw = new Stopwatch();
 
         private Graph _graph;
         private object _context;
         private bool _setupDone;
 
+        /// <summary>本轮是否已开始且尚未跑完。</summary>
+        private bool _running;
+
+        /// <summary>本轮下一个要跑的阶段下标；跑完时等于 StageCount。</summary>
+        private int _cursor;
+
         public int RunCount { get; private set; }
         public IReadOnlyList<StepBase> Steps => _steps;
         public bool IsSetup => _setupDone;
+
+        // ============================ 分帧状态 ============================
+
+        /// <summary>共分几个阶段。Setup 之后才有值。</summary>
+        public int StageCount => _graph?.Stages.Count ?? 0;
+
+        /// <summary>本轮下一个要跑的阶段下标。</summary>
+        public int CurrentStage => _cursor;
+
+        /// <summary>本轮已开始、还没跑完。</summary>
+        public bool IsRunning => _running;
+
+        /// <summary>本轮是否已完整跑完。</summary>
+        public bool IsRunComplete => StageCount > 0 && _cursor >= StageCount && !_running;
+
+        /// <summary>本轮进度 0~1，给进度条用。</summary>
+        public float Progress => StageCount == 0 ? 0f : (float)_cursor / StageCount;
 
         // ============================ 装配 ============================
 
@@ -88,39 +114,122 @@ namespace FlowKit
                 _graph.Ordered[i].SetupInternal();
 
             _setupDone = true;
+            _cursor = 0;
+            _running = false;
             return this;
         }
 
-        // ============================ 运行 ============================
+        // ============================ 运行：一口气 ============================
 
-        /// <summary>按阶段跑一遍。可以反复调用。</summary>
+        /// <summary>整条流程跑一遍。可以反复调用。</summary>
         public Pipeline Run()
         {
-            if (!_setupDone) throw new FlowException("必须先 Setup 才能 Run。");
-
-            var sw = new Stopwatch();
-            for (int s = 0; s < _graph.Stages.Count; s++)
-            {
-                var stage = _graph.Stages[s];
-                for (int i = 0; i < stage.Count; i++)
-                {
-                    var step = stage[i];
-                    step.InjectAll();
-
-                    sw.Restart();
-                    step.RunInternal();
-                    sw.Stop();
-                    step.LastMilliseconds = sw.Elapsed.TotalMilliseconds;
-                }
-            }
-
-            RunCount++;
+            BeginRun();
+            RunStages(StageCount);
             return this;
         }
+
+        // ============================ 运行：分帧 ============================
+
+        /// <summary>开始新一轮。分帧跑之前必须先调这个。</summary>
+        public Pipeline BeginRun()
+        {
+            if (!_setupDone) throw new FlowException("必须先 Setup 才能 Run。");
+            if (_running) throw new FlowException("本轮还没跑完。要放弃本轮请先 AbortRun()。");
+
+            _running = true;
+            _cursor = 0;
+            StepStarted?.Invoke(null);
+            return this;
+        }
+
+        /// <summary>
+        /// 往下跑至多 count 个阶段，返回这一帧实际跑了几个。
+        /// 阶段是分帧的最小单位：同一阶段里的步骤互不依赖，可以同帧一起跑完。
+        /// 若还没 BeginRun 会自动开始本轮；跑到最后一个阶段后本轮自动结束。
+        /// </summary>
+        public int RunStages(int count)
+        {
+            if (!_setupDone) throw new FlowException("必须先 Setup 才能 Run。");
+            if (!_running) BeginRun();
+            if (count <= 0) return 0;
+
+            int done = 0;
+            while (done < count && _cursor < StageCount)
+            {
+                RunOneStage(_cursor);
+                _cursor++;
+                done++;
+            }
+
+            if (_cursor >= StageCount) CompleteRun();
+            return done;
+        }
+
+        /// <summary>
+        /// 往下跑 1 个阶段。本轮已跑完时返回 false，不会自动开启新一轮——
+        /// 想再跑一遍请显式调 BeginRun。
+        /// </summary>
+        public bool RunNextStage()
+        {
+            if (!_setupDone) throw new FlowException("必须先 Setup 才能 Run。");
+            if (IsRunComplete) return false;
+            return RunStages(1) > 0;
+        }
+
+        /// <summary>放弃本轮，下次 BeginRun 从头开始。已写入的值会留到下一轮被覆盖。</summary>
+        public Pipeline AbortRun()
+        {
+            _running = false;
+            _cursor = 0;
+            return this;
+        }
+
+        private void RunOneStage(int index)
+        {
+            var stage = _graph.Stages[index];
+            for (int i = 0; i < stage.Count; i++)
+            {
+                var step = stage[i];
+                step.InjectAll();
+
+                StepStarted?.Invoke(step);
+                _sw.Restart();
+                try
+                {
+                    step.RunInternal();
+                }
+                finally
+                {
+                    _sw.Stop();
+                    step.LastMilliseconds = _sw.Elapsed.TotalMilliseconds;
+                    StepFinished?.Invoke(step);
+                }
+            }
+        }
+
+        private void CompleteRun()
+        {
+            _running = false;
+            _cursor = StageCount;
+            RunCount++;
+            RunCompleted?.Invoke();
+        }
+
+        // ============================ 钩子（给 Unity 层的 Profiler 用） ============================
+
+        /// <summary>每步开始执行时触发；一轮开始时参数为 null。</summary>
+        public event Action<StepBase> StepStarted;
+
+        /// <summary>每步执行结束时触发，异常也会触发。</summary>
+        public event Action<StepBase> StepFinished;
+
+        /// <summary>整轮跑完时触发。</summary>
+        public event Action RunCompleted;
 
         // ============================ 读结果 ============================
 
-        /// <summary>外部读一个槽的值。用于流水线跑完之后取产物。</summary>
+        /// <summary>外部读一个槽的值。跑完之后取产物；分帧中途也能读已跑完阶段的值。</summary>
         public T Read<T>(Slot<T> slot)
         {
             if (slot == null) throw new ArgumentNullException(nameof(slot));
@@ -162,7 +271,11 @@ namespace FlowKit
         public string GetReport()
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"FlowKit  RunCount={RunCount}  Steps={_steps.Count}  Stages={(_graph?.Stages.Count ?? 0)}");
+            sb.Append($"FlowKit  RunCount={RunCount}  Steps={_steps.Count}  Stages={StageCount}");
+
+            if (_running) sb.Append($"  进行中 {_cursor}/{StageCount}");
+            else if (IsRunComplete) sb.Append("  已完成");
+            sb.AppendLine();
 
             if (_graph == null)
             {
@@ -172,7 +285,8 @@ namespace FlowKit
 
             for (int s = 0; s < _graph.Stages.Count; s++)
             {
-                sb.AppendLine($"  阶段 {s}");
+                var mark = s < _cursor ? "✓" : (s == _cursor && _running ? "→" : " ");
+                sb.AppendLine($"  {mark} 阶段 {s}");
                 var stage = _graph.Stages[s];
                 for (int i = 0; i < stage.Count; i++)
                 {
@@ -206,7 +320,13 @@ namespace FlowKit
             _producers.Clear();
             _graph = null;
             _setupDone = false;
+            _running = false;
+            _cursor = 0;
             RunCount = 0;
+
+            StepStarted = null;
+            StepFinished = null;
+            RunCompleted = null;
         }
     }
 }

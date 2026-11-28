@@ -11,8 +11,10 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
 
+  <!-- 只编译内核。Unity 层（Runtime/Unity）引用 UnityEngine，由 Unity 编辑器编译，
+       不参与 dotnet 构建，这样这里必须始终是 Core。 -->
   <ItemGroup>
-    <Compile Include="Runtime/**/*.cs" />
+    <Compile Include="Runtime/Core/**/*.cs" />
   </ItemGroup>
 
 </Project>

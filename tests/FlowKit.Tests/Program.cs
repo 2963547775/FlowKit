@@ -20,6 +20,10 @@ namespace FlowKit.Tests
             MultiInstance();
             StepReuse();
             Report();
+            FrameSplit();
+            FrameBudget();
+            BeginRunTwice();
+            AbortAndRestart();
 
             return Check.Summary();
         }
@@ -173,6 +177,95 @@ namespace FlowKit.Tests
                 var text = p.GetReport();
                 Check.True(text.Contains("阶段 0"), "报告含阶段行");
                 Check.True(text.Contains(nameof(NumberSource)), "报告含步骤名");
+
+                p.Dispose();
+            });
+        }
+
+        // ------------------------------------------------------------ 分帧
+
+        private static void FrameSplit()
+        {
+            Check.Case("分帧：每帧一个阶段，结果与一口气跑完一致", () =>
+            {
+                var p = new Pipeline().Add(new NumberSource()).Add(new Doubler()).Add(new Summer());
+                p.Setup();
+
+                Check.Eq(3, p.StageCount, "StageCount");
+                Check.True(!p.IsRunComplete, "刚 Setup 时不算跑完");
+
+                Check.True(p.RunNextStage(), "第 1 阶段返回 true");
+                Check.True(p.IsRunning, "跑一半仍在进行");
+                Check.True(!p.IsRunComplete, "跑一半不算跑完");
+                Check.Eq(1, p.CurrentStage, "CurrentStage");
+                Check.Seq(new[] { 1, 2, 3 }, p.Read(Slots.Numbers), "中途可读已产出的值");
+
+                Check.True(p.RunNextStage(), "第 2 阶段返回 true");
+                Check.True(p.RunNextStage(), "第 3 阶段返回 true");
+                Check.True(!p.RunNextStage(), "跑完后不再返回 true");
+
+                Check.True(p.IsRunComplete, "已跑完");
+                Check.True(!p.IsRunning, "跑完后不在进行中");
+                Check.Eq(1, p.RunCount, "RunCount");
+                Check.Eq(12, p.Read(Slots.Total), "Total");
+                Check.Eq(1f, p.Progress, "Progress");
+
+                p.Dispose();
+            });
+        }
+
+        private static void FrameBudget()
+        {
+            Check.Case("分帧：一次跑 N 个阶段，返回值是实际跑了几个", () =>
+            {
+                var p = new Pipeline().Add(new NumberSource()).Add(new Doubler()).Add(new Summer());
+                p.Setup();
+
+                Check.Eq(2, p.RunStages(2), "第一次跑 2 个阶段");
+                Check.Eq(2, p.CurrentStage, "CurrentStage=2");
+                Check.True(Math.Abs(p.Progress - 2f / 3f) < 1e-6, "中途进度");
+
+                Check.Eq(1, p.RunStages(5), "只剩 1 个阶段，多要也只跑 1 个");
+                Check.True(p.IsRunComplete, "跑完");
+                Check.Eq(12, p.Read(Slots.Total), "Total");
+
+                p.Dispose();
+            });
+        }
+
+        private static void BeginRunTwice()
+        {
+            Check.Case("本轮没跑完就再次 BeginRun → FlowException", () =>
+            {
+                var p = new Pipeline().Add(new NumberSource()).Add(new Doubler()).Add(new Summer());
+                p.Setup();
+                p.BeginRun();
+
+                Check.Throws<FlowException>(() => p.BeginRun(), "重复 BeginRun");
+
+                p.Dispose();
+            });
+        }
+
+        private static void AbortAndRestart()
+        {
+            Check.Case("AbortRun 后从头重跑，只算完整的一轮", () =>
+            {
+                var p = new Pipeline().Add(new NumberSource()).Add(new Doubler()).Add(new Summer());
+                p.Setup();
+
+                p.BeginRun();
+                Check.True(p.RunNextStage(), "只跑第 1 阶段");
+                Check.Eq(1, p.CurrentStage, "CurrentStage=1");
+
+                p.AbortRun();
+                Check.Eq(0, p.CurrentStage, "Abort 后回到起点");
+                Check.True(!p.IsRunning, "Abort 后不在进行中");
+                Check.Eq(0, p.RunCount, "放弃的半轮不计入 RunCount");
+
+                p.Run();
+                Check.Eq(1, p.RunCount, "重跑后 RunCount=1");
+                Check.Eq(12, p.Read(Slots.Total), "重跑 Total 正确");
 
                 p.Dispose();
             });

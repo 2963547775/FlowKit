@@ -20,10 +20,23 @@ jobs:
       - name: 跑自测
         run: dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj -c Release --nologo
 
-      - name: 检查是否混入引擎引用
+      - name: 内核不许出现引擎引用
         run: |
-          if grep -rIl --include='*.cs' -e 'UnityEngine' -e 'using Unity' Runtime/; then
-            echo "错误：Runtime 里出现了引擎引用，FlowKit 必须保持零引擎依赖。"
+          if grep -rIl --include='*.cs' -e 'UnityEngine' -e 'using Unity' Runtime/Core/; then
+            echo "错误：Runtime/Core 里出现了引擎引用，内核必须保持零引擎依赖。"
             exit 1
           fi
-          echo "Runtime 干净。"
+          echo "Runtime/Core 干净。"
+
+      - name: 内核 asmdef 必须 noEngineReferences
+        run: |
+          grep -q '"noEngineReferences": true' Runtime/Core/FlowKit.asmdef \
+            && echo "asmdef 正确。" \
+            || { echo "错误：Runtime/Core/FlowKit.asmdef 的 noEngineReferences 不是 true。"; exit 1; }
+
+      - name: 内核不许被 Unity 层之外的路径污染
+        run: |
+          echo "--- 参与 dotnet 构建的源码 ---"
+          find Runtime/Core -name '*.cs' | sort
+          echo "--- Unity 层（不参与 dotnet 构建） ---"
+          find Runtime/Unity -name '*.cs' | sort

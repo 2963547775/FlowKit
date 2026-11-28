@@ -1,15 +1,16 @@
 {
   "name": "com.caal.flowkit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "FlowKit",
-  "description": "按依赖顺序执行多步流程的小内核：强类型数据槽、声明式依赖、拓扑排序、三段生命周期、零引擎依赖。",
-  "unity": "2021.3",
+  "description": "Unity 用的流程编排包：强类型数据槽、声明式依赖、自动拓扑排序、三段生命周期、可分帧执行、Inspector 里配步骤。内核零引擎依赖，可单独用纯 C# 测试。",
+  "unity": "6000.0",
   "keywords": [
     "pipeline",
     "dependency",
     "slot",
     "workflow",
-    "graph"
+    "graph",
+    "unity"
   ],
   "author": {
     "name": "caal",

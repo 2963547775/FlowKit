@@ -1,0 +1,320 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Profiling;
+
+namespace FlowKit.Unity
+{
+    /// <summary>什么时候跑。</summary>
+    public enum RunMode
+    {
+        /// <summary>不自动跑。由外部调 RunAll / RunNextStage。</summary>
+        Manual = 0,
+
+        /// <summary>Start 里一口气跑完整条流程。步骤少、耗时可忽略时用这个。</summary>
+        OnStart = 1,
+
+        /// <summary>Start 里开始，每帧跑固定数量的阶段，跑完为止。步骤多时用这个，避免掉帧。</summary>
+        AcrossFrames = 2,
+    }
+
+    /// <summary>
+    /// 把一条 Pipeline 挂到场景里的宿主。
+    /// 步骤在 Inspector 里配置（[SerializeReference]，支持同一个类型挂多次），
+    /// 生命周期跟着 MonoBehaviour 走：Awake 装配，Start 起跑，OnDestroy 释放。
+    /// </summary>
+    [DisallowMultipleComponent]
+    [AddComponentMenu("FlowKit/Pipeline Host")]
+    public class PipelineHost : MonoBehaviour
+    {
+        [Tooltip("按顺序列出步骤。同一个类型可以挂多次，每次是独立实例。")]
+        [SerializeReference]
+        private List<StepBase> _steps = new List<StepBase>();
+
+        [Tooltip("什么时候开始跑。Manual 表示由外部调 RunAll 或 RunNextStage。")]
+        public RunMode mode = RunMode.OnStart;
+
+        [Tooltip("AcrossFrames 模式下每帧跑几个阶段。1 最稳，越大越快但越容易掉帧。")]
+        [Min(1)]
+        public int stagesPerFrame = 1;
+
+        [Tooltip("跑完时把耗时报告打到 Console。")]
+        public bool logReportOnComplete;
+
+        private Pipeline _pipeline;
+        private Coroutine _frameLoop;
+        private bool _profilingOn;
+
+        /// <summary>装配好的 Pipeline。Awake 之后可用。</summary>
+        public Pipeline Pipeline => _pipeline;
+
+        /// <summary>装配成功、可以跑。</summary>
+        public bool IsReady => _pipeline != null && _pipeline.IsSetup;
+
+        /// <summary>本轮进度 0~1。</summary>
+        public float Progress => _pipeline != null ? _pipeline.Progress : 0f;
+
+        /// <summary>本轮是否已跑完。</summary>
+        public bool IsRunComplete => _pipeline != null && _pipeline.IsRunComplete;
+
+        /// <summary>装配失败时的错误文本，供 Inspector 显示。成功时为 null。</summary>
+        public string SetupError { get; private set; }
+
+        /// <summary>装配完成。参数是刚建好的 Pipeline。</summary>
+        public event Action<Pipeline> SetupCompleted;
+
+        /// <summary>每轮跑完触发。</summary>
+        public event Action<Pipeline> RunCompleted;
+
+        /// <summary>
+        /// 在装配之前调用，返回的物体会作为 Pipeline 的 Context（步骤里用 GetContext&lt;T&gt; 取）。
+        /// 默认返回 null。需要在 Setup 之前把外部依赖递进流程时重写这个方法。
+        /// </summary>
+        protected virtual object BuildContext() => null;
+
+        /// <summary>
+        /// 决定这条 Pipeline 由哪些步骤组成。默认把 Inspector 里配的 _steps 全加进来。
+        /// 想在代码里装配（不依赖 managed reference 的持久化）就重写这个方法，直接 new 步骤。
+        /// 注意顺序无所谓，框架会按声明重排。
+        /// </summary>
+        protected virtual void ConfigureSteps(List<StepBase> into)
+        {
+            for (int i = 0; i < _steps.Count; i++)
+                into.Add(_steps[i]);
+        }
+
+        // ============================ 生命周期 ============================
+
+        protected virtual void Awake()
+        {
+            Build();
+        }
+
+        protected virtual void Start()
+        {
+            if (!IsReady) return;
+
+            switch (mode)
+            {
+                case RunMode.OnStart:
+                    RunAll();
+                    break;
+
+                case RunMode.AcrossFrames:
+                    _frameLoop = StartCoroutine(RunAcrossFrames(stagesPerFrame));
+                    break;
+
+                case RunMode.Manual:
+                default:
+                    break;
+            }
+        }
+
+        protected virtual void OnDestroy()
+        {
+            if (_frameLoop != null)
+            {
+                StopCoroutine(_frameLoop);
+                _frameLoop = null;
+            }
+
+            Unhook();
+            if (_pipeline != null)
+            {
+                _pipeline.Dispose();
+                _pipeline = null;
+            }
+        }
+
+        // ============================ 装配 ============================
+
+        /// <summary>重建 Pipeline。会先释放旧的。</summary>
+        public void Build()
+        {
+            Unhook();
+            if (_pipeline != null)
+            {
+                _pipeline.Dispose();
+                _pipeline = null;
+            }
+
+            SetupError = null;
+
+            var p = new Pipeline();
+
+            var list = new List<StepBase>();
+            try
+            {
+                ConfigureSteps(list);
+            }
+            catch (Exception e)
+            {
+                SetupError = "ConfigureSteps 抛异常: " + e.Message;
+                Debug.LogException(e, this);
+                enabled = false;
+                return;
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                var step = list[i];
+                if (step == null)
+                {
+                    Debug.LogWarning($"[FlowKit] {name}：第 {i} 个步骤是空的，已跳过。", this);
+                    continue;
+                }
+                p.Add(step);
+            }
+
+            object ctx = null;
+            try
+            {
+                ctx = BuildContext();
+            }
+            catch (Exception e)
+            {
+                SetupError = "BuildContext 抛异常: " + e.Message;
+                Debug.LogException(e, this);
+                enabled = false;
+                return;
+            }
+            if (ctx != null) p.SetContext(ctx);
+
+            Hook(p);
+
+            try
+            {
+                p.Setup();
+            }
+            catch (Exception e)
+            {
+                // 建图期的校验失败（成环、缺产者、重复产者）都在这里
+                SetupError = e.Message;
+                Debug.LogError($"[FlowKit] {name} 装配失败：\n{e.Message}", this);
+                Unhook();
+                p.Dispose();
+                enabled = false;
+                return;
+            }
+
+            _pipeline = p;
+            SetupCompleted?.Invoke(p);
+        }
+
+        // ============================ 运行 ============================
+
+        /// <summary>一口气跑完本轮。会在当前这一帧卡住直到跑完。</summary>
+        public void RunAll()
+        {
+            if (!IsReady)
+            {
+                Debug.LogError($"[FlowKit] {name} 还没装配好，不能跑。", this);
+                return;
+            }
+            _pipeline.Run();
+        }
+
+        /// <summary>开始新一轮，之后每帧自己调 RunNextStage。</summary>
+        public void BeginRun()
+        {
+            if (!IsReady) return;
+            _pipeline.BeginRun();
+        }
+
+        /// <summary>往下跑一个阶段。返回 false 表示本轮已经跑完或没得跑。</summary>
+        public bool RunNextStage()
+        {
+            if (!IsReady) return false;
+            return _pipeline.RunNextStage();
+        }
+
+        /// <summary>放弃本轮。</summary>
+        public void AbortRun()
+        {
+            if (_pipeline == null) return;
+            _pipeline.AbortRun();
+        }
+
+        /// <summary>按每帧 N 个阶段跑完本轮。供外部用协程驱动时调用。</summary>
+        public IEnumerator RunAcrossFrames(int stagesPerFrame_ = 1)
+        {
+            if (!IsReady) yield break;
+
+            int perFrame = Mathf.Max(1, stagesPerFrame_);
+            if (!_pipeline.IsRunning) _pipeline.BeginRun();
+
+            while (_pipeline.IsRunning)
+            {
+                _pipeline.RunStages(perFrame);
+                if (_pipeline.IsRunComplete) break;
+                yield return null;   // 让出一帧
+            }
+        }
+
+        // ============================ Profiler 与事件 ============================
+
+        private void Hook(Pipeline p)
+        {
+            p.StepStarted += OnStepStarted;
+            p.StepFinished += OnStepFinished;
+            p.RunCompleted += OnPipelineRunCompleted;
+        }
+
+        private void Unhook()
+        {
+            if (_pipeline == null) return;
+            _pipeline.StepStarted -= OnStepStarted;
+            _pipeline.StepFinished -= OnStepFinished;
+            _pipeline.RunCompleted -= OnPipelineRunCompleted;
+        }
+
+        private void OnStepStarted(StepBase step)
+        {
+            // 一轮开始时 Pipeline 会传 null，这时不该开 Profiler 采样
+            if (step == null) return;
+            Profiler.BeginSample(step.Name);
+            _profilingOn = true;
+        }
+
+        private void OnStepFinished(StepBase step)
+        {
+            if (step == null || !_profilingOn) return;
+            Profiler.EndSample();
+            _profilingOn = false;
+        }
+
+        private void OnPipelineRunCompleted()
+        {
+            if (logReportOnComplete && _pipeline != null)
+                Debug.Log(_pipeline.GetReport(), this);
+
+            RunCompleted?.Invoke(_pipeline);
+        }
+
+        // ============================ Inspector 辅助 ============================
+
+        private void Reset()
+        {
+            mode = RunMode.OnStart;
+            stagesPerFrame = 1;
+        }
+
+#if UNITY_EDITOR
+        /// <summary>编辑器里手动触发一次装配，方便不运行也能看见校验错误。</summary>
+        [ContextMenu("FlowKit/重新装配")]
+        private void EditorRebuild()
+        {
+            if (!Application.isPlaying) return;
+            Build();
+        }
+
+        [ContextMenu("FlowKit/跑一次")]
+        private void EditorRunOnce()
+        {
+            if (!Application.isPlaying) return;
+            RunAll();
+        }
+#endif
+    }
+}

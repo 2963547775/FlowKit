@@ -1,0 +1,16 @@
+{
+    "name": "FlowKit.Unity",
+    "rootNamespace": "FlowKit.Unity",
+    "references": [
+        "FlowKit"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
