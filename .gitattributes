@@ -1,0 +1,15 @@
+# 统一换行，避免 Windows 上的 CRLF 进仓库导致 CI 与 diff 噪音
+* text=auto eol=lf
+
+*.cs      text eol=lf
+*.md      text eol=lf
+*.json    text eol=lf
+*.asmdef  text eol=lf
+*.csproj  text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.sln     text eol=lf
+
+*.png binary
+*.jpg binary
+*.dll binary
