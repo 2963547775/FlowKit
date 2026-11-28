@@ -166,7 +166,7 @@ dotnet build FlowKit.csproj
 dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 ```
 
-15 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑。
+16 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生。
 
 ## 已知限制
 
