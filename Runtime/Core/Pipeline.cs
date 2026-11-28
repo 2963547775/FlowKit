@@ -321,7 +321,12 @@ namespace FlowKit
                 {
                     var step = stage[i];
                     var reads = new List<string>();
-                    for (int k = 0; k < step.ConsumesList.Count; k++) reads.Add(step.ConsumesList[k].Name);
+                    for (int k = 0; k < step.ConsumesList.Count; k++)
+                    {
+                        var slot = step.ConsumesList[k];
+                        // 可选读用 ? 标出来，跟必需读区分开
+                        reads.Add(step.OptionalConsumes.Contains(slot) ? slot.Name + "?" : slot.Name);
+                    }
                     var writes = new List<string>();
                     for (int k = 0; k < step.ProducesList.Count; k++) writes.Add(step.ProducesList[k].Name);
 

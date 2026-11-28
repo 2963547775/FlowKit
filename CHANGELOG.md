@@ -2,6 +2,28 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-11-28
+
+加可选依赖和流程资产。
+
+### Added
+
+- `Optional<T>`（`Runtime/Core/Optional.cs`）：`HasValue` / `Value` / `GetOrDefault` / `TryGet`。`default` 即 `None`，所以 `Optional<int>` 的"没有"不会和 `0` 混淆。
+- `StepBase.ConsumeOptional<T>(Slot<T>, Action<Optional<T>>)`：允许全图没有该槽的产出者，也允许某一轮没人写它。每轮注入一定调用一次 lambda（`None` 也调），不会残留上一轮的值。
+- `StepBase.IsOptionalRead(SlotBase)`：这个槽是否是可选的（供报告与 Inspector 标注）。
+- `FlowAsset`（`Runtime/Unity/FlowAsset.cs`）：`CreateAssetMenu` 为 `FlowKit/流程资产`，`[SerializeReference]` 存步骤清单，`CreateSteps()` 每次克隆一套新实例。
+- `PipelineHost.asset`：填了就优先用资产里的步骤，忽略宿主上直接配的列表。
+- 3 个用例：可选读无产出者、可选读不参与排序、可选读不残留。
+
+### Changed
+
+- `Graph.Build`：可选读的槽不要求产出者、不建依赖边、不参与 level 计算、不查自环。**代价是即使真有生产者，也不保证先后顺序**——需要顺序请用 `Consume`。
+- `GetReport()` 把可选读标成 `读[Name?]`；Inspector 同步。
+
+### 说明
+
+`FlowAsset` **不解决** `[SerializeReference]` 在脚本重编译后丢值的问题，它解决的是"多场景共用同一份配置"。要彻底不依赖 managed reference，重写 `PipelineHost.ConfigureSteps` 用代码 `new` 步骤。
+
 ## [0.3.0] - 2026-11-28
 
 加只读 Inspector 面板，并把阶段划分、依赖关系、耗时对外暴露。

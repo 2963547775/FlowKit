@@ -34,6 +34,8 @@ namespace FlowKit
                 for (int k = 0; k < s.ConsumesList.Count; k++)
                 {
                     var slot = s.ConsumesList[k];
+                    // 可选读：允许全图没人产出它
+                    if (s.OptionalConsumes.Contains(slot)) continue;
                     if (producers.ContainsKey(slot)) continue;
                     if (seenMissing.Add(slot))
                         missingSlots.Add(slot);
@@ -61,7 +63,10 @@ namespace FlowKit
                 var deps = new HashSet<StepBase>();
                 for (int k = 0; k < consumer.ConsumesList.Count; k++)
                 {
-                    var p = producers[consumer.ConsumesList[k]];
+                    var slot = consumer.ConsumesList[k];
+                    // 可选读不建边：即便有生产者，也不保证先后顺序
+                    if (consumer.OptionalConsumes.Contains(slot)) continue;
+                    var p = producers[slot];
                     if (p == consumer) continue;   // 自消费自成环，交给下面的环检测报
                     deps.Add(p);
                 }
@@ -77,7 +82,9 @@ namespace FlowKit
                 var s = steps[i];
                 for (int k = 0; k < s.ConsumesList.Count; k++)
                 {
-                    if (producers[s.ConsumesList[k]] == s)
+                    var slot = s.ConsumesList[k];
+                    if (s.OptionalConsumes.Contains(slot)) continue;
+                    if (producers[slot] == s)
                         throw new DependencyCycleException(new[] { s.Name });
                 }
             }
@@ -101,7 +108,9 @@ namespace FlowKit
                 int lv = 0;
                 for (int k = 0; k < s.ConsumesList.Count; k++)
                 {
-                    var p = producers[s.ConsumesList[k]];
+                    var slot = s.ConsumesList[k];
+                    if (s.OptionalConsumes.Contains(slot)) continue;
+                    var p = producers[slot];
                     if (p != s && g.Level.TryGetValue(p, out var pl) && pl + 1 > lv) lv = pl + 1;
                 }
                 g.Level[s] = lv;

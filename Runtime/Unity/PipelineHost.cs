@@ -28,6 +28,9 @@ namespace FlowKit.Unity
     [AddComponentMenu("FlowKit/Pipeline Host")]
     public class PipelineHost : MonoBehaviour
     {
+        [Tooltip("可选。填了就用资产里的步骤，忽略下面直接配的 _steps。")]
+        public FlowAsset asset;
+
         [Tooltip("按顺序列出步骤。同一个类型可以挂多次，每次是独立实例。")]
         [SerializeReference]
         private List<StepBase> _steps = new List<StepBase>();
@@ -80,6 +83,13 @@ namespace FlowKit.Unity
         /// </summary>
         protected virtual void ConfigureSteps(List<StepBase> into)
         {
+            // 有资产就从资产取（每次克隆一套新实例），否则用 Inspector 里直接配的
+            if (asset != null)
+            {
+                into.AddRange(asset.CreateSteps());
+                return;
+            }
+
             for (int i = 0; i < _steps.Count; i++)
                 into.Add(_steps[i]);
         }

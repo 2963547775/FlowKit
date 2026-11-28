@@ -23,6 +23,13 @@ namespace FlowKit.Editor
             // 先让 mode / stagesPerFrame / logReportOnComplete / _steps 按默认方式画
             DrawDefaultInspector();
 
+            if (host.asset != null)
+            {
+                EditorGUILayout.HelpBox(
+                    $"步骤来自资产「{host.asset.name}」，上面直接配的步骤列表这次被忽略。",
+                    MessageType.None);
+            }
+
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("FlowKit 运行状态（只读）", EditorStyles.boldLabel);
 
@@ -108,20 +115,25 @@ namespace FlowKit.Editor
             var sb = new StringBuilder(64);
 
             sb.Append("读[");
-            AppendNames(sb, step.Reads);
+            AppendNames(sb, step.Reads, step);
             sb.Append("]  写[");
-            AppendNames(sb, step.Writes);
+            AppendNames(sb, step.Writes, null);
             sb.Append(']');
 
             return sb.ToString();
         }
 
-        private static void AppendNames(StringBuilder sb, System.Collections.Generic.IReadOnlyList<SlotBase> slots)
+        /// <summary>owner 非空时给可选读的槽加 ? 后缀。</summary>
+        private static void AppendNames(
+            StringBuilder sb,
+            System.Collections.Generic.IReadOnlyList<SlotBase> slots,
+            StepBase owner)
         {
             for (int i = 0; i < slots.Count; i++)
             {
                 if (i > 0) sb.Append(',');
-                sb.Append(slots[i].Name);
+                var slot = slots[i];
+                sb.Append(owner != null && owner.IsOptionalRead(slot) ? slot.Name + "?" : slot.Name);
             }
         }
 

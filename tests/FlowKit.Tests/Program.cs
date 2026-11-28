@@ -27,6 +27,7 @@ namespace FlowKit.Tests
             DisposeAfterFailedSetup();
             StaleValue();
             StagesExposed();
+            OptionalSlot();
 
             return Check.Summary();
         }
@@ -347,6 +348,53 @@ namespace FlowKit.Tests
 
                 p.Run();
                 Check.True(src.LastMilliseconds >= 0, "LastMilliseconds 对外可读");
+
+                p.Dispose();
+            });
+        }
+
+        private static void OptionalSlot()
+        {
+            Check.Case("可选读：全图没有产出者也能 Setup，注入 None", () =>
+            {
+                var reader = new OptionalReader();
+                var p = new Pipeline().Add(reader);   // 没有任何步骤产出 Text
+                p.Setup();
+
+                Check.True(reader.IsOptionalRead(Slots.Text), "IsOptionalRead 为 true");
+
+                p.Run();
+                Check.Eq(0, p.Read(Slots.Total), "没有值 → 走 None 分支");
+                Check.True(p.GetReport().Contains("Text?"), "报告里用 ? 标可选读");
+
+                p.Dispose();
+            });
+
+            Check.Case("可选读不参与排序：谁先跑由注册顺序决定", () =>
+            {
+                var p1 = new Pipeline().Add(new OptionalReader()).Add(new TextSource());
+                p1.Setup();
+                p1.Run();
+                Check.Eq(0, p1.Read(Slots.Total), "读者注册在前 → 先跑 → 还没人写");
+                p1.Dispose();
+
+                var p2 = new Pipeline().Add(new TextSource()).Add(new OptionalReader());
+                p2.Setup();
+                p2.Run();
+                Check.Eq(1, p2.Read(Slots.Total), "产出者注册在前 → 先跑 → 有值");
+                p2.Dispose();
+            });
+
+            Check.Case("可选读不会残留：第二轮没人写就是 None", () =>
+            {
+                var p = new Pipeline().Add(new OnceTextSource()).Add(new OptionalReader());
+                p.Setup();
+
+                p.Run();
+                Check.Eq(1, p.Read(Slots.Total), "第一轮有值");
+
+                p.Run();
+                Check.Eq(0, p.Read(Slots.Total), "第二轮没写 → None，不是上一轮的 1");
 
                 p.Dispose();
             });

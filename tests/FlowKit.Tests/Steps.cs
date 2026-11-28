@@ -154,4 +154,40 @@ namespace FlowKit.Tests
         }
         protected override void Run() => Emit(Slots.Text, "x");
     }
+
+    // ===================== 可选读 =====================
+
+    /// <summary>可选读 Text：有就 1，没有就 0。写进 Total 方便断言。</summary>
+    internal sealed class OptionalReader : StepBase
+    {
+        private Optional<string> _text;
+
+        protected override void Declare()
+        {
+            Produce(Slots.Total);
+            ConsumeOptional(Slots.Text, o => _text = o);
+        }
+
+        protected override void Run() => Emit(Slots.Total, _text.HasValue ? 1 : 0);
+    }
+
+    internal sealed class TextSource : StepBase
+    {
+        protected override void Declare() => Produce(Slots.Text);
+        protected override void Run() => Emit(Slots.Text, "hi");
+    }
+
+    /// <summary>只在第一轮写 Text。</summary>
+    internal sealed class OnceTextSource : StepBase
+    {
+        private int _n;
+
+        protected override void Declare() => Produce(Slots.Text);
+
+        protected override void Run()
+        {
+            _n++;
+            if (_n == 1) Emit(Slots.Text, "hi");
+        }
+    }
 }

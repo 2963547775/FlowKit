@@ -17,6 +17,9 @@ namespace FlowKit
 
         internal readonly List<SlotBase> ProducesList = new List<SlotBase>();
         internal readonly List<SlotBase> ConsumesList = new List<SlotBase>();
+
+        /// <summary>ConsumesList 里哪些是用 ConsumeOptional 声明的。不影响排序，只影响缺失检查。</summary>
+        internal readonly HashSet<SlotBase> OptionalConsumes = new HashSet<SlotBase>();
         internal readonly List<Action> Injectors = new List<Action>();
 
         private HashSet<SlotBase> _producedSet;
@@ -43,6 +46,7 @@ namespace FlowKit
             _owner = owner;
             ProducesList.Clear();
             ConsumesList.Clear();
+            OptionalConsumes.Clear();
             Injectors.Clear();
             _producedSet = new HashSet<SlotBase>();
             _declaring = true;
@@ -82,6 +86,34 @@ namespace FlowKit
             ConsumesList.Add(slot);
             Injectors.Add(() => bind(_owner.ReadSlot(slot, this)));
         }
+
+        /// <summary>
+        /// 声明本步骤「可能消费」某个槽：允许全图没有任何步骤产出它，也允许某一轮没人写它。
+        ///
+        /// 每轮注入时一定会调用一次 inject——有值给 Some，没有给 None。
+        /// 「一定会调用」很关键：所以 bind 里做赋值，不会留下上一轮的值。
+        ///
+        /// 代价：optional 槽不参与排序。即使真有生产者，也不保证它在你之前跑，
+        /// 你可能读到 None。需要顺序就用 Consume，不要用它。
+        /// </summary>
+        protected void ConsumeOptional<T>(Slot<T> slot, Action<Optional<T>> inject)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            if (inject == null) throw new ArgumentNullException(nameof(inject));
+            if (!_declaring)
+                throw new FlowException($"{Name}.ConsumeOptional 只能在 Declare 内调用。");
+
+            ConsumesList.Add(slot);
+            OptionalConsumes.Add(slot);
+            Injectors.Add(() =>
+            {
+                if (_owner.TryRead(slot, out var v)) inject(Optional<T>.Some(v));
+                else inject(Optional<T>.None);
+            });
+        }
+
+        /// <summary>这个槽是不是用 ConsumeOptional 声明的（不要求产出者、不参与排序）。</summary>
+        public bool IsOptionalRead(SlotBase slot) => slot != null && OptionalConsumes.Contains(slot);
 
         // ===================== 运行期写值 =====================
 

@@ -26,7 +26,7 @@ Unity 用的多步流程编排包。你要跑一段"先算 A，再用 A 算 B"�
 Package Manager → Add package from git URL：
 
 ```
-https://github.com/2963547775/FlowKit.git#v0.3.0
+https://github.com/2963547775/FlowKit.git#v0.4.0
 ```
 
 或者把仓库拷进 `Packages/` 当 embedded package。
@@ -118,6 +118,58 @@ sealed class Summer : StepBase
 }
 ```
 
+## 可选槽：有就用，没有就算了
+
+默认情况下，被 `Consume` 的槽必须有人产出，否则 `Setup()` 直接抛 `MissingProducerException`。有些依赖本来就是"可选的"——有就带上，没有就跳过。用 `ConsumeOptional`：
+
+```csharp
+sealed class ApplyOverride : StepBase
+{
+    private Optional<DifficultyConfig> _override;
+
+    protected override void Declare()
+    {
+        Produce(Slots.Difficulty);
+        ConsumeOptional(Slots.OverrideConfig, o => _override = o);   // 全图没人产出它也合法
+    }
+
+    protected override void Run()
+    {
+        var cfg = _override.HasValue ? _override.Value : DifficultyConfig.Default;
+        Emit(Slots.Difficulty, cfg);
+    }
+}
+```
+
+`ConsumeOptional` 和 `Consume` 的三点区别：
+
+| | `Consume` | `ConsumeOptional` |
+|---|---|---|
+| 全图没有产出者 | `Setup` 抛异常 | 合法 |
+| 注入参数 | `T` | `Optional<T>`，没值时是 `None` |
+| 参与排序 | 是 | **否** |
+
+第三个区别最容易被忽略：**optional 槽不建依赖边**。即使真有产出者，也不保证它在你之前跑——你可能拿到 `None`。需要顺序就老老实实用 `Consume`。
+
+`Optional<T>` 用 `HasValue` 区分"没有"和"恰好是默认值"，所以 `Optional<int>` 的 `None` 不会和 `0` 混淆。报告里可选读会标成 `读[OverrideConfig?]`。
+
+每轮注入时一定调用一次你的 lambda（`None` 也调），所以赋值不会留下上一轮的值。
+
+## 流程资产
+
+不想在每个 `PipelineHost` 上重复配步骤时，把清单存成 `FlowAsset`：
+
+```csharp
+// 右键 Create → FlowKit → 流程资产，配好步骤
+// 然后把 PipelineHost.asset 指过去
+```
+
+- 资产里配的步骤，每次装配都会**克隆一套新实例**（否则第二个宿主会撞「步骤已属于另一条 Pipeline」）。
+- 配了 `asset` 就忽略宿主上直接配的步骤列表。
+- 多个场景可以引用同一个资产。
+
+它**不能**解决 `[SerializeReference]` 重编译丢值的问题——资产里存的仍是 managed reference。要彻底绕开，重写 `ConfigureSteps` 用代码 `new` 步骤。
+
 ## 生命周期
 
 | 阶段 | 跑几次 | 该做什么 |
@@ -180,7 +232,7 @@ dotnet build FlowKit.csproj
 dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 ```
 
-18 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生、跨轮残留值、阶段视图对外可读。
+21 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生、跨轮残留值、阶段视图对外可读、可选读（无产出者 / 不参与排序 / 不残留）。
 
 ## 已知限制
 
@@ -191,7 +243,7 @@ dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 
 ## 版本
 
-当前 `0.3.0`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
+当前 `0.4.0`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
 
 ## License
 
