@@ -305,10 +305,21 @@ namespace FlowKit
 
         // ============================ 销毁 ============================
 
-        /// <summary>逆序 Teardown 并清空值表。之后可以再 Setup 重新开始。</summary>
+        /// <summary>
+        /// 逆序 Teardown 并清空值表。之后可以再 Setup 重新开始。
+        /// 装配失败（Setup 抛异常）时也要调一次：那时没有 Teardown 可跑，但步骤
+        /// 已经绑在本 Pipeline 上，必须解绑，否则这些实例永远加不进别的 Pipeline。
+        /// </summary>
         public void Dispose()
         {
-            if (!_setupDone) return;
+            if (!_setupDone)
+            {
+                // 半装配状态：没有 Teardown 可跑，只解绑
+                for (int i = 0; i < _steps.Count; i++) _steps[i]._owner = null;
+                _values.Clear();
+                _producers.Clear();
+                return;
+            }
 
             for (int i = _graph.Ordered.Count - 1; i >= 0; i--)
             {

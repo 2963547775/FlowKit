@@ -24,6 +24,7 @@ namespace FlowKit.Tests
             FrameBudget();
             BeginRunTwice();
             AbortAndRestart();
+            DisposeAfterFailedSetup();
 
             return Check.Summary();
         }
@@ -268,6 +269,31 @@ namespace FlowKit.Tests
                 Check.Eq(12, p.Read(Slots.Total), "重跑 Total 正确");
 
                 p.Dispose();
+            });
+        }
+
+        private static void DisposeAfterFailedSetup()
+        {
+            Check.Case("Setup 失败后 Dispose 能解绑步骤，实例可被别的 Pipeline 复用", () =>
+            {
+                var numbers = new NumberSource();
+                var dup = new DuplicateA();
+
+                // 两个都产 Numbers，Setup 必失败
+                var bad = new Pipeline().Add(numbers).Add(dup);
+                Check.Throws<DuplicateProducerException>(() => bad.Setup(), "重复产出");
+
+                Check.True(numbers.Owner != null, "失败后步骤仍被绑在坏 Pipeline 上（这是原状态）");
+                bad.Dispose();
+                Check.True(numbers.Owner == null, "Dispose 之后已解绑");
+                Check.True(dup.Owner == null, "Dispose 之后第二个步骤也解绑");
+
+                // 解绑后应该能装进另一条 Pipeline
+                var good = new Pipeline().Add(numbers).Add(new Doubler()).Add(new Summer());
+                good.Setup();
+                good.Run();
+                Check.Eq(12, good.Read(Slots.Total), "复用后 Total");
+                good.Dispose();
             });
         }
     }

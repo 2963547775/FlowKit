@@ -26,6 +26,7 @@
 
 - `RunNextStage()` 在本轮跑完后再调用会自动开启新一轮；现在返回 false，要重跑必须显式 `BeginRun`。
 - 步骤执行抛异常时，`LastMilliseconds` 与 `StepFinished` 仍会被更新（改用 `try/finally`）。
+- 装配失败（`Setup()` 抛异常）后 `Dispose()` 不解绑步骤，导致这些实例永远加不进另一条 `Pipeline`；现在未 `Setup` 时也会解绑。`PipelineHost.Build()` 相应改成整段装配一个 `try`，失败即 `Dispose`。
 
 ## [0.1.0] - 2026-11-28
 

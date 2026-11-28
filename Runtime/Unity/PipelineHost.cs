@@ -143,57 +143,35 @@ namespace FlowKit.Unity
 
             var p = new Pipeline();
 
-            var list = new List<StepBase>();
+            // 整段装配一起兜住：任何一步失败都要 p.Dispose() 把已绑住的步骤解绑，
+            // 否则下次 Build 会因为"步骤已属于另一条 Pipeline"而失败。
             try
             {
+                var list = new List<StepBase>();
                 ConfigureSteps(list);
-            }
-            catch (Exception e)
-            {
-                SetupError = "ConfigureSteps 抛异常: " + e.Message;
-                Debug.LogException(e, this);
-                enabled = false;
-                return;
-            }
 
-            for (int i = 0; i < list.Count; i++)
-            {
-                var step = list[i];
-                if (step == null)
+                for (int i = 0; i < list.Count; i++)
                 {
-                    Debug.LogWarning($"[FlowKit] {name}：第 {i} 个步骤是空的，已跳过。", this);
-                    continue;
+                    var step = list[i];
+                    if (step == null)
+                    {
+                        Debug.LogWarning($"[FlowKit] {name}：第 {i} 个步骤是空的，已跳过。", this);
+                        continue;
+                    }
+                    p.Add(step);
                 }
-                p.Add(step);
-            }
 
-            object ctx = null;
-            try
-            {
-                ctx = BuildContext();
-            }
-            catch (Exception e)
-            {
-                SetupError = "BuildContext 抛异常: " + e.Message;
-                Debug.LogException(e, this);
-                enabled = false;
-                return;
-            }
-            if (ctx != null) p.SetContext(ctx);
+                var ctx = BuildContext();
+                if (ctx != null) p.SetContext(ctx);
 
-            Hook(p);
-
-            try
-            {
+                Hook(p);
                 p.Setup();
             }
             catch (Exception e)
             {
-                // 建图期的校验失败（成环、缺产者、重复产者）都在这里
                 SetupError = e.Message;
                 Debug.LogError($"[FlowKit] {name} 装配失败：\n{e.Message}", this);
-                Unhook();
-                p.Dispose();
+                p.Dispose();          // 未 Setup 时也会解绑步骤
                 enabled = false;
                 return;
             }
