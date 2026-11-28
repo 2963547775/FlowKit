@@ -1,0 +1,112 @@
+using System;
+using System.Collections.Generic;
+
+namespace FlowKit
+{
+    /// <summary>
+    /// 一个步骤。生命周期分三段：Setup 一次、Run 多次、Teardown 一次。
+    /// 依赖在 Declare 里声明，声明是纯记录，不碰数据。
+    /// </summary>
+    public abstract class StepBase
+    {
+        internal Pipeline _owner;
+
+        internal readonly List<SlotBase> ProducesList = new List<SlotBase>();
+        internal readonly List<SlotBase> ConsumesList = new List<SlotBase>();
+        internal readonly List<Action> Injectors = new List<Action>();
+
+        private HashSet<SlotBase> _producedSet;
+        private bool _declaring;
+
+        internal double LastMilliseconds;
+
+        public Pipeline Owner => _owner;
+
+        /// <summary>报告里显示的名字，默认是类名。</summary>
+        public virtual string Name => GetType().Name;
+
+        // ===================== 声明 =====================
+
+        internal void BeginDeclare(Pipeline owner)
+        {
+            _owner = owner;
+            ProducesList.Clear();
+            ConsumesList.Clear();
+            Injectors.Clear();
+            _producedSet = new HashSet<SlotBase>();
+            _declaring = true;
+        }
+
+        internal void DoDeclare() => Declare();
+
+        internal void EndDeclare() => _declaring = false;
+
+        /// <summary>
+        /// 只在 Pipeline.Setup 里被调用一次。这里只登记产出与消费，不要读数据、不要建资源。
+        /// </summary>
+        protected abstract void Declare();
+
+        /// <summary>声明本步骤产出某个槽。</summary>
+        protected void Produce(SlotBase slot)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            if (!_declaring)
+                throw new FlowException($"{Name}.Produce 只能在 Declare 内调用。");
+
+            ProducesList.Add(slot);
+            _producedSet.Add(slot);
+        }
+
+        /// <summary>
+        /// 声明本步骤消费某个槽。每次 Run 之前，Pipeline 会先读出槽里的值再调用 bind。
+        /// 槽的类型和 bind 的参数类型由泛型参数保证一致。
+        /// </summary>
+        protected void Consume<T>(Slot<T> slot, Action<T> bind)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            if (bind == null) throw new ArgumentNullException(nameof(bind));
+            if (!_declaring)
+                throw new FlowException($"{Name}.Consume 只能在 Declare 内调用。");
+
+            ConsumesList.Add(slot);
+            Injectors.Add(() => bind(_owner.ReadSlot(slot, this)));
+        }
+
+        // ===================== 运行期写值 =====================
+
+        /// <summary>写入某个槽的值。只能写自己声明过的槽。</summary>
+        protected void Emit<T>(Slot<T> slot, T value)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            if (_producedSet == null || !_producedSet.Contains(slot))
+                throw new UndeclaredEmitException(Name, slot);
+
+            _owner.WriteSlot(slot, value);
+        }
+
+        /// <summary>读某个槽的值。只用于本步骤自己产出后又要在同一轮里用的场景。</summary>
+        protected T ReadLocal<T>(Slot<T> slot) => _owner.ReadSlot(slot, this);
+
+        // ===================== 生命周期 =====================
+
+        /// <summary>装配一次。适合建长生命周期资源。</summary>
+        protected virtual void Setup() { }
+
+        /// <summary>每次运行都调用。这里不应该建资源。</summary>
+        protected abstract void Run();
+
+        /// <summary>销毁一次。资源在这里释放。</summary>
+        protected virtual void Teardown() { }
+
+        internal void InjectAll()
+        {
+            for (int i = 0; i < Injectors.Count; i++) Injectors[i]();
+        }
+
+        internal void SetupInternal() => Setup();
+
+        internal void RunInternal() => Run();
+
+        internal void TeardownInternal() => Teardown();
+    }
+}

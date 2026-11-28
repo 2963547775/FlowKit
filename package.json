@@ -1,0 +1,22 @@
+{
+  "name": "com.caal.flowkit",
+  "version": "0.1.0",
+  "displayName": "FlowKit",
+  "description": "按依赖顺序执行多步流程的小内核：强类型数据槽、声明式依赖、拓扑排序、三段生命周期、零引擎依赖。",
+  "unity": "2021.3",
+  "keywords": [
+    "pipeline",
+    "dependency",
+    "slot",
+    "workflow",
+    "graph"
+  ],
+  "author": {
+    "name": "caal",
+    "url": "https://github.com/2963547775"
+  },
+  "license": "MIT",
+  "documentationUrl": "https://github.com/2963547775/FlowKit#readme",
+  "changelogUrl": "https://github.com/2963547775/FlowKit/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/2963547775/FlowKit/blob/main/LICENSE.md"
+}

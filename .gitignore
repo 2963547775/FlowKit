@@ -1,0 +1,16 @@
+# dotnet
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.idea/
+*.DotSettings.user
+
+# 构建产物
+*.nupkg
+artifact/
+
+# OS
+.DS_Store
+Thumbs.db

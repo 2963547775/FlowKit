@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 编译核心库
+        run: dotnet build FlowKit.csproj -c Release --nologo
+
+      - name: 跑自测
+        run: dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj -c Release --nologo
+
+      - name: 检查是否混入引擎引用
+        run: |
+          if grep -rIl --include='*.cs' -e 'UnityEngine' -e 'using Unity' Runtime/; then
+            echo "错误：Runtime 里出现了引擎引用，FlowKit 必须保持零引擎依赖。"
+            exit 1
+          fi
+          echo "Runtime 干净。"
