@@ -25,6 +25,7 @@ namespace FlowKit.Tests
             BeginRunTwice();
             AbortAndRestart();
             DisposeAfterFailedSetup();
+            StaleValue();
 
             return Check.Summary();
         }
@@ -294,6 +295,27 @@ namespace FlowKit.Tests
                 good.Run();
                 Check.Eq(12, good.Read(Slots.Total), "复用后 Total");
                 good.Dispose();
+            });
+        }
+
+        private static void StaleValue()
+        {
+            Check.Case("第二轮生产者没写值 → 报错，不拿上一轮的残留", () =>
+            {
+                var p = new Pipeline().Add(new OnceSource()).Add(new NeedsNumbers());
+                p.Setup();
+
+                p.Run();
+                Check.Eq(3, p.Read(Slots.Total), "第一轮 Total");
+
+                // 第二轮 OnceSource 不写，NeedsNumbers 注入时应该抛，而不是读到第一轮的 Numbers
+                Check.Throws<SlotValueMissingException>(() => p.Run(), "第二轮读空槽");
+
+                int stale;
+                Check.True(!p.TryRead(Slots.Total, out stale), "第二轮后 Total 不算本轮产物");
+                Check.Throws<FlowException>(() => p.Read(Slots.Total), "本轮没产出的槽读不到");
+
+                p.Dispose();
             });
         }
     }

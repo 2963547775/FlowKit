@@ -20,6 +20,13 @@ namespace FlowKit
         private readonly Dictionary<SlotBase, StepBase> _producers = new Dictionary<SlotBase, StepBase>();
         private readonly Stopwatch _sw = new Stopwatch();
 
+        /// <summary>
+        /// 本轮已经被写入过的槽。每轮 BeginRun 清空。
+        /// 用途：区分"这一轮真的产出了"和"上一轮的残留"。
+        /// 没有这个集合，第二轮里某个生产者没 Emit 时，消费者会静默读到上一轮的值。
+        /// </summary>
+        private readonly HashSet<SlotBase> _writtenThisRun = new HashSet<SlotBase>();
+
         private Graph _graph;
         private object _context;
         private bool _setupDone;
@@ -116,6 +123,7 @@ namespace FlowKit
             _setupDone = true;
             _cursor = 0;
             _running = false;
+            _writtenThisRun.Clear();
             return this;
         }
 
@@ -139,6 +147,7 @@ namespace FlowKit
 
             _running = true;
             _cursor = 0;
+            _writtenThisRun.Clear();
             StepStarted?.Invoke(null);
             return this;
         }
@@ -229,40 +238,45 @@ namespace FlowKit
 
         // ============================ 读结果 ============================
 
-        /// <summary>外部读一个槽的值。跑完之后取产物；分帧中途也能读已跑完阶段的值。</summary>
+        /// <summary>
+        /// 外部读一个槽的值。跑完之后取产物；分帧中途也能读已跑完阶段的值。
+        /// 只认本轮写入过的槽——上一轮的残留会被当成"没有值"。
+        /// </summary>
         public T Read<T>(Slot<T> slot)
         {
             if (slot == null) throw new ArgumentNullException(nameof(slot));
-            if (!_values.TryGetValue(slot, out var v))
-                throw new FlowException($"槽 \"{slot.Name}\" 还没有值，Run 过吗？");
-            return (T)v;
+            if (!_writtenThisRun.Contains(slot))
+                throw new FlowException($"槽 \"{slot.Name}\" 在本轮没有产出，Run 过吗？产出者是否漏了 Emit？");
+            return (T)_values[slot];
         }
 
         public bool TryRead<T>(Slot<T> slot, out T value)
         {
-            if (slot != null && _values.TryGetValue(slot, out var v))
+            if (slot != null && _writtenThisRun.Contains(slot))
             {
-                value = (T)v;
+                value = (T)_values[slot];
                 return true;
             }
             value = default;
             return false;
         }
 
-        public bool HasValue(SlotBase slot) => slot != null && _values.ContainsKey(slot);
+        /// <summary>本**轮**是否产出过这个槽。上一轮的残留不算。</summary>
+        public bool HasValue(SlotBase slot) => slot != null && _writtenThisRun.Contains(slot);
 
         // ============================ 内部接口（给 StepBase 用） ============================
 
         internal void WriteSlot(SlotBase slot, object value)
         {
             _values[slot] = value;
+            _writtenThisRun.Add(slot);
         }
 
         internal T ReadSlot<T>(Slot<T> slot, StepBase reader)
         {
-            if (!_values.TryGetValue(slot, out var v))
+            if (!_writtenThisRun.Contains(slot))
                 throw new SlotValueMissingException(slot, reader.Name);
-            return (T)v;
+            return (T)_values[slot];
         }
 
         // ============================ 报告 ============================
@@ -317,6 +331,7 @@ namespace FlowKit
                 // 半装配状态：没有 Teardown 可跑，只解绑
                 for (int i = 0; i < _steps.Count; i++) _steps[i]._owner = null;
                 _values.Clear();
+                _writtenThisRun.Clear();
                 _producers.Clear();
                 return;
             }
@@ -328,6 +343,7 @@ namespace FlowKit
             }
 
             _values.Clear();
+            _writtenThisRun.Clear();
             _producers.Clear();
             _graph = null;
             _setupDone = false;

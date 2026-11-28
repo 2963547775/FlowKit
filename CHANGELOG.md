@@ -2,6 +2,22 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-11-28
+
+修一个会静默出错的漏洞：第二轮读到上一轮的值。
+
+### Fixed
+
+- 同一 `Pipeline` 跑第二轮时，如果某个生产者这一轮没 `Emit`，消费者注入时会读到**上一轮的旧值**，而且不报任何错。现在 `Pipeline` 会记录本轮实际写过哪些槽（`_writtenThisRun`），没写过的槽一律当作"没有值"：
+  - `Consume` 注入时抛 `SlotValueMissingException`；
+  - `Read` 抛 `FlowException`，`TryRead` 返回 `false`，`HasValue` 返回 `false`。
+  - 每轮 `BeginRun` 清空该记录，跨帧分帧期间不清（同一轮内已跑完阶段的产物照常可读）。
+- 新增第 17 个用例守住这条：第二轮生产者不写值 → 消费者报错。
+
+### Changed
+
+- `HasValue` 语义收紧为"**本轮**是否产出过"，不再是"有没有存过值"。
+
 ## [0.2.0] - 2026-11-28
 
 定位收窄为 Unity 专用，并补上分帧与场景宿主。

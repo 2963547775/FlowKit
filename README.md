@@ -26,7 +26,7 @@ Unity 用的多步流程编排包。你要跑一段"先算 A，再用 A 算 B"�
 Package Manager → Add package from git URL：
 
 ```
-https://github.com/2963547775/FlowKit.git#v0.2.0
+https://github.com/2963547775/FlowKit.git#v0.2.1
 ```
 
 或者把仓库拷进 `Packages/` 当 embedded package。
@@ -168,7 +168,7 @@ dotnet build FlowKit.csproj
 dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 ```
 
-16 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生。
+17 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生。
 
 ## 已知限制
 
@@ -179,7 +179,7 @@ dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 
 ## 版本
 
-当前 `0.2.0`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
+当前 `0.2.1`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
 
 ## License
 

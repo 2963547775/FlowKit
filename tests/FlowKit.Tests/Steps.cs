@@ -85,6 +85,20 @@ namespace FlowKit.Tests
         protected override void Run() { /* 故意不 Emit */ }
     }
 
+    /// <summary>只在第一轮写值，之后故意不写。用来验证上一轮的残留不会被当成本轮的值。</summary>
+    internal sealed class OnceSource : StepBase
+    {
+        private int _n;
+
+        protected override void Declare() => Produce(Slots.Numbers);
+
+        protected override void Run()
+        {
+            _n++;
+            if (_n == 1) Emit(Slots.Numbers, new List<int> { 1, 2, 3 });
+        }
+    }
+
     internal sealed class NeedsNumbers : StepBase
     {
         private List<int> _in;
