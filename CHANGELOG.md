@@ -2,6 +2,27 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-11-28
+
+加只读 Inspector 面板，并把阶段划分、依赖关系、耗时对外暴露。
+
+### Added
+
+- `Editor/PipelineHostInspector.cs`：`PipelineHost` 的自定义 Inspector。按阶段列出步骤、标当前阶段、显示每步毫秒耗时与「读[..] 写[..]」，附复制报告/打印到 Console 两个无副作用的按钮。跨帧跑时自动重绘。非 Play 模式只给提示，不按配置顺序误导人。
+- `Editor/FlowKit.Editor.asmdef`：`includePlatforms: ["Editor"]`，引用 `FlowKit` + `FlowKit.Unity`，`autoReferenced: false`。
+- `Pipeline.Stages`：`IReadOnlyList<IReadOnlyList<StepBase>>`，按执行顺序的阶段划分。`Setup` 后由一次构建缓存，Inspector 每帧读不分配。
+- `StepBase.Reads` / `StepBase.Writes`：步骤声明读写的槽（`IReadOnlyList<SlotBase>`）。
+- 第 18 个用例：`Stages` / `Reads` / `Writes` 对外可读。
+
+### Changed
+
+- `StepBase.LastMilliseconds` 从 `internal double` 字段改为 `public double { get; internal set; }`，外部可读、仍只有框架能写。
+
+### 验证
+
+- `Runtime/Core` + `Runtime/Unity` + `Editor` 三层在本机 `6000.6.5f1` 的 `UnityEngine.dll` / `UnityEditor.dll` 上一并编译，0 警告 0 错误。
+- 面板本身尚未在编辑器里实际打开过（见 README 已知限制）。
+
 ## [0.2.1] - 2026-11-28
 
 修一个会静默出错的漏洞：第二轮读到上一轮的值。

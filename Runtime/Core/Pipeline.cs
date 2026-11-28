@@ -27,6 +27,9 @@ namespace FlowKit
         /// </summary>
         private readonly HashSet<SlotBase> _writtenThisRun = new HashSet<SlotBase>();
 
+        /// <summary>Setup 后出现的阶段只读视图。给 Inspector 用，避免每帧新建列表。</summary>
+        private IReadOnlyList<IReadOnlyList<StepBase>> _stageViews;
+
         private Graph _graph;
         private object _context;
         private bool _setupDone;
@@ -45,6 +48,13 @@ namespace FlowKit
 
         /// <summary>共分几个阶段。Setup 之后才有值。</summary>
         public int StageCount => _graph?.Stages.Count ?? 0;
+
+        /// <summary>
+        /// 阶段划分（按执行顺序，外层下标就是阶段号）。Setup 之前是空列表。
+        /// 同阶段内的步骤彼此没有依赖，可以并行；框架本身不并行，但展示时能看出层次。
+        /// </summary>
+        public IReadOnlyList<IReadOnlyList<StepBase>> Stages =>
+            _stageViews ?? (IReadOnlyList<IReadOnlyList<StepBase>>)Array.Empty<IReadOnlyList<StepBase>>();
 
         /// <summary>本轮下一个要跑的阶段下标。</summary>
         public int CurrentStage => _cursor;
@@ -115,6 +125,11 @@ namespace FlowKit
 
             // 3. 排图（内部完成缺失检查、环检测、分阶段）
             _graph = Graph.Build(_steps, _producers);
+
+            // 给外部（Inspector、自定义 UI）一个只读的阶段视图
+            var views = new List<IReadOnlyList<StepBase>>(_graph.Stages.Count);
+            for (int i = 0; i < _graph.Stages.Count; i++) views.Add(_graph.Stages[i]);
+            _stageViews = views;
 
             // 4. 各步骤装配，按排好的顺序
             for (int i = 0; i < _graph.Ordered.Count; i++)
@@ -333,6 +348,7 @@ namespace FlowKit
                 _values.Clear();
                 _writtenThisRun.Clear();
                 _producers.Clear();
+                _stageViews = null;
                 return;
             }
 
@@ -345,6 +361,7 @@ namespace FlowKit
             _values.Clear();
             _writtenThisRun.Clear();
             _producers.Clear();
+            _stageViews = null;
             _graph = null;
             _setupDone = false;
             _running = false;

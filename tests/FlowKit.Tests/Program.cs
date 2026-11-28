@@ -26,6 +26,7 @@ namespace FlowKit.Tests
             AbortAndRestart();
             DisposeAfterFailedSetup();
             StaleValue();
+            StagesExposed();
 
             return Check.Summary();
         }
@@ -314,6 +315,38 @@ namespace FlowKit.Tests
                 int stale;
                 Check.True(!p.TryRead(Slots.Total, out stale), "第二轮后 Total 不算本轮产物");
                 Check.Throws<FlowException>(() => p.Read(Slots.Total), "本轮没产出的槽读不到");
+
+                p.Dispose();
+            });
+        }
+
+        private static void StagesExposed()
+        {
+            Check.Case("Stages / Reads / Writes 对外可读", () =>
+            {
+                var src = new NumberSource();
+                var dbl = new Doubler();
+                var sum = new Summer();
+
+                var p = new Pipeline().Add(sum).Add(dbl).Add(src);   // 故意乱序
+
+                Check.Eq(0, p.Stages.Count, "Setup 前 Stages 为空");
+
+                p.Setup();
+
+                Check.Eq(3, p.StageCount, "三个阶段");
+                Check.Eq(3, p.Stages.Count, "Stages 与实际阶段数一致");
+                Check.Eq(1, p.Stages[0].Count, "阶段 0 只有源");
+                Check.Eq("NumberSource", p.Stages[0][0].Name, "阶段 0 是源");
+                Check.Eq("Summer", p.Stages[2][0].Name, "阶段 2 是汇");
+
+                Check.Eq(0, src.Reads.Count, "源不读");
+                Check.Eq(1, src.Writes.Count, "源写一个");
+                Check.Eq(1, dbl.Reads.Count, "Doubler 读一个");
+                Check.Eq(1, dbl.Writes.Count, "Doubler 写一个");
+
+                p.Run();
+                Check.True(src.LastMilliseconds >= 0, "LastMilliseconds 对外可读");
 
                 p.Dispose();
             });

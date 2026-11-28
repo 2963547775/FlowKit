@@ -22,9 +22,16 @@ namespace FlowKit
         private HashSet<SlotBase> _producedSet;
         private bool _declaring;
 
-        internal double LastMilliseconds;
-
         public Pipeline Owner => _owner;
+
+        /// <summary>上一次 Run 花了多少毫秒。报告与 Inspector 用。</summary>
+        public double LastMilliseconds { get; internal set; }
+
+        /// <summary>这个步骤声明要读的槽（按声明顺序）。外部想展示依赖关系时用。</summary>
+        public IReadOnlyList<SlotBase> Reads => ConsumesList;
+
+        /// <summary>这个步骤声明要写的槽（按声明顺序）。</summary>
+        public IReadOnlyList<SlotBase> Writes => ProducesList;
 
         /// <summary>报告里显示的名字，默认是类名。</summary>
         public virtual string Name => GetType().Name;

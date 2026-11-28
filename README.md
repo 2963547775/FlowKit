@@ -26,7 +26,7 @@ Unity 用的多步流程编排包。你要跑一段"先算 A，再用 A 算 B"�
 Package Manager → Add package from git URL：
 
 ```
-https://github.com/2963547775/FlowKit.git#v0.2.1
+https://github.com/2963547775/FlowKit.git#v0.3.0
 ```
 
 或者把仓库拷进 `Packages/` 当 embedded package。
@@ -146,12 +146,24 @@ FlowKit  RunCount=1  Steps=3  Stages=3  已完成
 
 `PipelineHost` 在 Profiler 里也会给每个步骤开一段采样，名字就是步骤名。
 
+## 在 Inspector 里看流程
+
+挂上 `PipelineHost` 后，Inspector 下半部分就是只读面板（`Editor/PipelineHostInspector.cs`）：
+
+- 非 Play 模式：只提示"阶段划分运行时可见"，不误导你按配置顺序理解。
+- Play 模式：按阶段列出每一步，标当前阶段，给每步的毫秒耗时和「读[..] 写[..]」。
+- 底部两个按钮：复制报告到剪贴板、打印报告到 Console。
+
+面板**不改任何状态**，也没有"运行"按钮——跑不跑由 `mode` 决定，要手动跑就调 `RunAll()`。
+
+跨帧跑的时候面板会自动重绘，方便看着阶段一个个过去。
+
 ## 目录结构
 
 ```
 Runtime/Core/    内核，零引擎依赖（asmdef 里 noEngineReferences: true）
 Runtime/Unity/   Unity 层，PipelineHost、Profiler 钩子（引用 FlowKit + UnityEngine）
-Editor/          编辑器面板（v0.3 计划）
+Editor/          只读 Inspector 面板（FlowKit.Editor，仅编辑器）
 tests/           纯 C# 自测，dotnet run 即可
 ```
 
@@ -168,18 +180,18 @@ dotnet build FlowKit.csproj
 dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 ```
 
-17 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生。
+18 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生、跨轮残留值、阶段视图对外可读。
 
 ## 已知限制
 
 - **步骤里别放要持久保存的配置。** `Steps` 字段用的是 `[SerializeReference]`，脚本重新编译后这些实例可能被重建，实例上的字段值保不住。要在面板里配参数，放到 `PipelineHost` 的普通字段上，或者放到 ScriptableObject 里，用 `BuildContext()` 递进去。
 - **分帧粒度是阶段，不是步骤。** 同一阶段内的步骤会在一帧里全部跑完，一个跑不完的阶段不能拆开。
 - **`Pipeline` 不跨线程。** 一个 `Pipeline` 实例只能在一处被 `Run`。
-- Unity 层（`Runtime/Unity`）已在 `6000.6.5f1` 的 `UnityEngine.CoreModule.dll` 上编译通过，但**还没在编辑器里实际挂到场景跑过**。跑出问题把 Console 报错发我。
+- `Runtime/Unity` 与 `Editor` 两层都在 `6000.6.5f1` 的 `UnityEngine.dll` / `UnityEditor.dll` 上编译通过（0 警告 0 错误），但**还没在编辑器里实际打开过面板**。面板报错把 Console 内容发我。
 
 ## 版本
 
-当前 `0.2.1`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
+当前 `0.3.0`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
 
 ## License
 

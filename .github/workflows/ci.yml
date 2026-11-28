@@ -34,9 +34,18 @@ jobs:
             && echo "asmdef 正确。" \
             || { echo "错误：Runtime/Core/FlowKit.asmdef 的 noEngineReferences 不是 true。"; exit 1; }
 
+      - name: Editor 层 asmdef 必须只在编辑器启用
+        run: |
+          grep -q '"includePlatforms"' Editor/FlowKit.Editor.asmdef \
+            && grep -A3 '"includePlatforms"' Editor/FlowKit.Editor.asmdef | grep -q '"Editor"' \
+            && echo "asmdef 正确。" \
+            || { echo "错误：Editor/FlowKit.Editor.asmdef 的 includePlatforms 必须只含 Editor。"; exit 1; }
+
       - name: 内核不许被 Unity 层之外的路径污染
         run: |
           echo "--- 参与 dotnet 构建的源码 ---"
           find Runtime/Core -name '*.cs' | sort
           echo "--- Unity 层（不参与 dotnet 构建） ---"
           find Runtime/Unity -name '*.cs' | sort
+          echo "--- Editor 层（只在 Unity 编辑器里编译） ---"
+          find Editor -name '*.cs' | sort
