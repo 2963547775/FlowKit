@@ -13,6 +13,7 @@
 - `Docs/` 收口为单份 `开发规范.md`：旧的 `架构说明.md`、`步骤开发规范.md`、`Unity开发范式.md` 合并删除，内容按 `Runtime/` 的实际行为重写（已覆盖 0.4.0 的 `ConsumeOptional` / `FlowAsset`）。
 - `README.md` 里指向旧文档的两处链接改到 `Docs/开发规范.md`。
 - 同步更新分帧边界（第 5 节）、异常与中途放弃（第 9 节）、附录 A 行为速查中与运行失败相关的三条描述。
+- 附录 C「本工程现状对照」改为实际形态：`Terrain/` 已按四目录范式归位（`Slots/`、`Steps/`、`Hosts/`，另有 `Shaders/`、`Editor/`），不再描述已过时的扁平四文件。
 
 ### 待办（PENDING）
 
