@@ -4,6 +4,11 @@
 
 ## [未发布]
 
+### Added
+
+- **`ComputeShaderBridge`**（`Runtime/Unity/ComputeShaderBridge.cs`，命名空间 `FlowKit.Unity`）：一个 compute kernel 的 GPU 管道封装。负责结构化缓冲区的注册 / 按需扩容 / 释放 / 绑定、标量与向量参数设置、按元素数派发（线程组大小从 kernel 的 `[numthreads]` 读，C# 侧不手算）、同步读回。`Bind` 在 shader 为空、平台不支持 compute、kernel 名找不到时抛 `FlowException`，经 `RunError` 显示在 Inspector 红框，不会静默跳过。`SetData` / `Read` 校验泛型元素的字节数与注册 stride 一致。
+- 开发规范新增 5.6 节「GPU 管道交给 `ComputeShaderBridge`」。
+
 ### Fixed
 
 - **运行期异常不再表现成"只跑了前几步"。** 之前某步 `Run` 抛异常时 `_cursor` 不动、`_running` 仍为 `true`，Inspector 一直显示"进行中"，看起来像步骤没执行；异常还会顺着 `OnInspectorGUI` 每次重绘重复刷屏。现在 `Pipeline` 记下 `RunError`、复位 `_running`、游标停在出错阶段；`PipelineHost.RunAll` / `RunAcrossFrames` 捕获后打一条 `LogError` 并置 `PipelineHost.RunError`，Inspector 顶部直接画红框，下一轮可直接 `BeginRun`，无需先 `AbortRun`。
