@@ -123,6 +123,26 @@ namespace FlowKit.Unity
             }
         }
 
+        protected virtual void OnDisable()
+        {
+            // 运行期交给 OnDestroy；编辑器里对象不销毁，禁用或脚本重编译时要先把
+            // GPU 缓冲区这类资源放掉，否则会一直挂到域重载。
+            if (Application.isPlaying) return;
+
+            if (_frameLoop != null)
+            {
+                StopCoroutine(_frameLoop);
+                _frameLoop = null;
+            }
+
+            Unhook();
+            if (_pipeline != null)
+            {
+                _pipeline.Dispose();
+                _pipeline = null;
+            }
+        }
+
         protected virtual void OnDestroy()
         {
             if (_frameLoop != null)
@@ -224,6 +244,33 @@ namespace FlowKit.Unity
         {
             if (!IsReady) return;
             _pipeline.BeginRun();
+        }
+
+        /// <summary>
+        /// 编辑器调参用：只重算这一步及其下游，上游沿用上一次运行的值。
+        /// 失败时把原因写进 RunError，不往上抛——调用方多在 IMGUI 里，抛出去会每帧刷屏。
+        /// </summary>
+        public bool RunFrom(StepBase start)
+        {
+            if (!IsReady)
+            {
+                RunError = "还没装配好，不能局部重算。";
+                return false;
+            }
+
+            RunError = null;
+            try
+            {
+                _pipeline.RunFrom(start);
+                return true;
+            }
+            catch (Exception e)
+            {
+                RunError = e.Message;
+                Debug.LogError($"[FlowKit] {name} 局部重算失败：\n{e.Message}", this);
+                Debug.LogException(e, this);
+                return false;
+            }
         }
 
         /// <summary>往下跑一个阶段。返回 false 表示本轮已经跑完或没得跑。</summary>

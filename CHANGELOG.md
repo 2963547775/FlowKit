@@ -7,7 +7,11 @@
 ### Added
 
 - **`ComputeShaderBridge`**（`Runtime/Unity/ComputeShaderBridge.cs`，命名空间 `FlowKit.Unity`）：一个 compute kernel 的 GPU 管道封装。负责结构化缓冲区的注册 / 按需扩容 / 释放 / 绑定、标量与向量参数设置、按元素数派发（线程组大小从 kernel 的 `[numthreads]` 读，C# 侧不手算）、同步读回。`Bind` 在 shader 为空、平台不支持 compute、kernel 名找不到时抛 `FlowException`，经 `RunError` 显示在 Inspector 红框，不会静默跳过。`SetData` / `Read` 校验泛型元素的字节数与注册 stride 一致。
-- 开发规范新增 5.6 节「GPU 管道交给 `ComputeShaderBridge`」。
+- **`ComputeShaderBridge.ReleaseBuffers()`**：立刻释放所有缓冲区的显存，保留注册表与容量记录，下次 `EnsureCapacity` 按需重建。同步读回拿到数据后就不必让缓冲区一直挂到 `Teardown`。
+- **局部重算**：`Pipeline.RunFrom(StepBase)` / `Pipeline.CollectFrom(StepBase)`、`PipelineHost.RunFrom(StepBase)`、`Graph.Dependents`（产出者 → 消费者的反向边）。只重算指定步骤及其下游闭包，上游沿用上一次运行留在槽表里的值。前置条件是上游槽已有值，没跑过就调用会抛 `FlowException` 并指出缺哪个槽，而不是让下游读到空值。`Pipeline.LastRunWasPartial` 标记这是局部重算，报告里显示「已完成（局部重算）」。
+- **编辑器改参数自动重算**：开关在步骤上，不在宿主上。`StepBase.livePreview`（默认关）表示改这个步骤的参数后立即重算它和它的下游；`StepBase.rebuildOnPreview`（默认关）表示重算前先整条重建，给「`Setup` 里按参数建了资源、只跑 `Run` 改不到」的步骤用。`PipelineHostInspector` 逐步骤做 `BeginChangeCheck` 定位脏步骤，静默 0.3 秒后执行，拖动滑条不会每帧都跑。结构变化、尚未跑过、局部失败都退回 `Build()` + `RunAll()`。
+- `PipelineHost.OnDisable` 在编辑器下释放 `Pipeline`（运行期仍由 `OnDestroy` 负责），避免禁用组件或脚本重编译时 GPU 缓冲区挂到域重载。
+- 开发规范新增 5.6 节「GPU 管道交给 `ComputeShaderBridge`」、5.7 节「编辑器调参：只重算受影响的步骤」；1.1 节第 2 条补上 `RunFrom` 这个受控例外的说明。
 
 ### Fixed
 

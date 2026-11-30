@@ -39,6 +39,19 @@ namespace FlowKit
         /// <summary>报告里显示的名字，默认是类名。</summary>
         public virtual string Name => GetType().Name;
 
+        /// <summary>
+        /// 编辑器里改这个步骤的参数后，是否立即重算（这一步 + 它的下游）。
+        /// 由步骤自己决定：要边调边看效果就打开；跑一次很贵就关掉，手动点按钮。
+        /// </summary>
+        public bool livePreview;
+
+        /// <summary>
+        /// 局部重算前要不要整条重建。
+        /// Setup 里按参数建了资源（材质、按尺寸分配的缓冲）的步骤必须打开——
+        /// 只重跑 Run 碰不到那些资源，光改参数看不出变化。
+        /// </summary>
+        public bool rebuildOnPreview;
+
         // ===================== 声明 =====================
 
         internal void BeginDeclare(Pipeline owner)

@@ -98,7 +98,8 @@ namespace FlowKit.Unity
                 throw new ArgumentOutOfRangeException(nameof(capacity), "容量必须大于 0。");
 
             var entry = Require(name);
-            if (capacity <= entry.Capacity)
+            bool needNew = entry.Buffer == null || capacity > entry.Capacity;
+            if (!needNew)
                 return;
 
             if (entry.Buffer != null)
@@ -112,6 +113,25 @@ namespace FlowKit.Unity
 
             if (_shader != null && _kernel >= 0)
                 _shader.SetBuffer(_kernel, name, entry.Buffer);
+        }
+
+        /// <summary>
+        /// 立刻释放所有缓冲区的显存，保留注册表与容量记录。下次 EnsureCapacity 会按需重建。
+        ///
+        /// 用途：同步读回拿到数据后，这一轮不再需要 GPU 侧的数据，就把它放掉，
+        /// 而不是一直挂到 Teardown。代价是下一轮多一次分配。
+        /// </summary>
+        public void ReleaseBuffers()
+        {
+            ThrowIfDisposed();
+
+            for (int i = 0; i < _registered.Count; i++)
+            {
+                var entry = _buffers[_registered[i]];
+                if (entry.Buffer == null) continue;
+                entry.Buffer.Release();
+                entry.Buffer = null;
+            }
         }
 
         /// <summary>
@@ -312,7 +332,9 @@ namespace FlowKit.Unity
             for (int i = 0; i < _registered.Count; i++)
             {
                 string name = _registered[i];
-                _shader.SetBuffer(_kernel, name, _buffers[name].Buffer);
+                var buffer = _buffers[name].Buffer;
+                if (buffer == null) continue;   // ReleaseBuffers 之后还没重建，跳过
+                _shader.SetBuffer(_kernel, name, buffer);
             }
         }
 

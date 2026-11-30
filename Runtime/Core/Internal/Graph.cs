@@ -18,6 +18,13 @@ namespace FlowKit
         /// <summary>每个步骤的层级，用于报告。</summary>
         public readonly Dictionary<StepBase, int> Level = new Dictionary<StepBase, int>();
 
+        /// <summary>
+        /// 产出者 → 消费者。局部重算沿它做下游闭包。
+        /// 可选读不建边，所以可选消费者不在里面。
+        /// </summary>
+        public readonly Dictionary<StepBase, List<StepBase>> Dependents =
+            new Dictionary<StepBase, List<StepBase>>();
+
         public static Graph Build(List<StepBase> steps, Dictionary<SlotBase, StepBase> producers)
         {
             var g = new Graph();
@@ -50,11 +57,10 @@ namespace FlowKit
             for (int i = 0; i < steps.Count; i++) index[steps[i]] = i;
 
             var indegree = new Dictionary<StepBase, int>();
-            var dependents = new Dictionary<StepBase, List<StepBase>>();
             for (int i = 0; i < steps.Count; i++)
             {
                 indegree[steps[i]] = 0;
-                dependents[steps[i]] = new List<StepBase>();
+                g.Dependents[steps[i]] = new List<StepBase>();
             }
 
             for (int i = 0; i < steps.Count; i++)
@@ -72,7 +78,7 @@ namespace FlowKit
                 }
 
                 indegree[consumer] = deps.Count;
-                foreach (var p in deps) dependents[p].Add(consumer);
+                foreach (var p in deps) g.Dependents[p].Add(consumer);
             }
 
             // 自环单独处理：某步骤消费自己产出的槽，拓扑排序里会表现为 indegree 永不为 0
@@ -115,7 +121,7 @@ namespace FlowKit
                 }
                 g.Level[s] = lv;
 
-                var ds = dependents[s];
+                var ds = g.Dependents[s];
                 for (int k = 0; k < ds.Count; k++)
                 {
                     var d = ds[k];

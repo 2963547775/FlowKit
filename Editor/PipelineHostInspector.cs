@@ -26,6 +26,80 @@ namespace FlowKit.Editor
         /// <summary>菜单里点完后，下一帧真正插入的类型。</summary>
         private Type _pendingAdd;
 
+        /// <summary>拖动滑条时会连续改值，静默这么久再重算。</summary>
+        private const double RerunDelay = 0.3;
+
+        private double _lastChangeAt;
+        private StepBase _pendingStep;
+        private bool _pendingStructural;
+        private bool _pendingAny;
+
+        private void OnEnable()
+        {
+            EditorApplication.update += OnEditorUpdate;
+        }
+
+        private void OnDisable()
+        {
+            EditorApplication.update -= OnEditorUpdate;
+        }
+
+        /// <summary>改参数后的防抖重算。不能每帧都跑，拖动滑条时每帧都在改值。</summary>
+        private void OnEditorUpdate()
+        {
+            if (!_pendingAny) return;
+            if (EditorApplication.timeSinceStartup - _lastChangeAt < RerunDelay) return;
+
+            _pendingAny = false;
+
+            var host = target as PipelineHost;
+            bool structural = _pendingStructural;
+            StepBase step = _pendingStep;
+            _pendingStructural = false;
+            _pendingStep = null;
+
+            if (host == null || Application.isPlaying)
+                return;
+
+            // 参数变化要不要立刻重算，由步骤自己说了算；结构变化和「还没跑过」没得选。
+            if (!structural && step != null && !step.livePreview)
+                return;
+
+            bool hasRun = host.Pipeline != null && host.Pipeline.RunCount > 0;
+            bool rebuild = structural || step == null || step.rebuildOnPreview;
+
+            if (rebuild || !hasRun || !host.IsReady)
+            {
+                // 结构变了、步骤要求改参数即重建、从没跑过，或还没装配：整条重建再跑。
+                if (!host.IsReady || rebuild) host.Build();
+                if (host.IsReady) host.RunAll();
+            }
+            else if (!host.RunFrom(step))
+            {
+                // 局部失败（比如这个步骤已经不属于当前流程），退回全量。
+                host.Build();
+                if (host.IsReady) host.RunAll();
+            }
+
+            Repaint();
+        }
+
+        private void MarkStepDirty(StepBase step)
+        {
+            _pendingStep = step;
+            _pendingStructural = false;
+            _pendingAny = true;
+            _lastChangeAt = EditorApplication.timeSinceStartup;
+        }
+
+        private void MarkStructuralDirty()
+        {
+            _pendingStep = null;
+            _pendingStructural = true;
+            _pendingAny = true;
+            _lastChangeAt = EditorApplication.timeSinceStartup;
+        }
+
         /// <summary>扫一遍所有可用的步骤类型：继承 StepBase、非抽象、可序列化。</summary>
         private static void EnsureStepTypes()
         {
@@ -55,8 +129,11 @@ namespace FlowKit.Editor
 
             serializedObject.Update();
 
+            EditorGUI.BeginChangeCheck();
             EditorGUILayout.PropertyField(serializedObject.FindProperty("asset"),
                 new GUIContent("Asset", "可选。填了就跑资产里的步骤，忽略下面的列表。"));
+            if (EditorGUI.EndChangeCheck())
+                MarkStructuralDirty();
 
             DrawSteps();
 
@@ -70,6 +147,7 @@ namespace FlowKit.Editor
             {
                 InsertStep(_pendingAdd);
                 _pendingAdd = null;
+                MarkStructuralDirty();
             }
 
             serializedObject.ApplyModifiedProperties();
@@ -134,18 +212,25 @@ namespace FlowKit.Editor
 
                 // 展开这一步自己的参数
                 EditorGUI.indentLevel++;
+                EditorGUI.BeginChangeCheck();
                 EditorGUILayout.PropertyField(elem, GUIContent.none, true);
+                if (EditorGUI.EndChangeCheck() && step != null)
+                    MarkStepDirty(step);
                 EditorGUI.indentLevel--;
             }
 
             if (moveFrom >= 0)
+            {
                 steps.MoveArrayElement(moveFrom, moveTo);
+                MarkStructuralDirty();
+            }
 
             if (removeAt >= 0)
             {
                 SerializedProperty e = steps.GetArrayElementAtIndex(removeAt);
                 e.managedReferenceValue = null;
                 steps.DeleteArrayElementAtIndex(removeAt);
+                MarkStructuralDirty();
             }
 
             EditorGUILayout.Space(2);

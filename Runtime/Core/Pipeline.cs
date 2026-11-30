@@ -52,6 +52,12 @@ namespace FlowKit
 
         public bool HasRunError => _runError != null;
 
+        /// <summary>
+        /// 上一次运行是否只重算了局部（RunFrom）。
+        /// 报告与 Inspector 用来区分"整轮跑完"和"只更新了受影响的那几步"。
+        /// </summary>
+        public bool LastRunWasPartial { get; private set; }
+
         // ============================ 分帧状态 ============================
 
         /// <summary>共分几个阶段。Setup 之后才有值。</summary>
@@ -172,6 +178,7 @@ namespace FlowKit
             _cursor = 0;
             _writtenThisRun.Clear();
             _runError = null;
+            LastRunWasPartial = false;
             StepStarted?.Invoke(null);
             return this;
         }
@@ -215,6 +222,110 @@ namespace FlowKit
         {
             _running = false;
             _cursor = 0;
+            return this;
+        }
+
+        // ============================ 运行：局部重算 ============================
+
+        /// <summary>
+        /// 这一步及其下游，按执行顺序返回。给 UI 展示"这次会重跑哪几步"。
+        /// 可选读不建依赖边，所以可选消费者不在结果里。
+        /// </summary>
+        public IReadOnlyList<StepBase> CollectFrom(StepBase start)
+        {
+            if (!_setupDone) throw new FlowException("必须先 Setup 才能计算重算范围。");
+            if (start == null) throw new ArgumentNullException(nameof(start));
+            if (!_steps.Contains(start))
+                throw new FlowException($"步骤 {start.Name} 不在这条 Pipeline 里。");
+
+            var affected = new HashSet<StepBase> { start };
+            var queue = new Queue<StepBase>();
+            queue.Enqueue(start);
+
+            while (queue.Count > 0)
+            {
+                var s = queue.Dequeue();
+                if (!_graph.Dependents.TryGetValue(s, out var ds)) continue;
+                for (int i = 0; i < ds.Count; i++)
+                {
+                    if (affected.Add(ds[i])) queue.Enqueue(ds[i]);
+                }
+            }
+
+            var list = new List<StepBase>(affected.Count);
+            for (int i = 0; i < _graph.Ordered.Count; i++)
+            {
+                var s = _graph.Ordered[i];
+                if (affected.Contains(s)) list.Add(s);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// 只重算 start 及其下游。上游沿用上一次运行留在槽表里的值，不重跑。
+        ///
+        /// 前置条件：没参与重算的步骤，它的产出槽必须已经有值。否则直接抛——
+        /// 把"从没跑过"当成"没变化"，下游只会读到空值，比报错更难查。
+        ///
+        /// 这是编辑器调参用的受控例外，不是运行期增量更新的通道（见开发规范 1.1）。
+        /// </summary>
+        public Pipeline RunFrom(StepBase start)
+        {
+            if (!_setupDone) throw new FlowException("必须先 Setup 才能 Run。");
+            if (_running) throw new FlowException("本轮还没跑完。要放弃本轮请先 AbortRun()。");
+
+            IReadOnlyList<StepBase> affected = CollectFrom(start);
+            var affectedSet = new HashSet<StepBase>(affected);
+
+            // 上游的值必须还在，否则局部重算没有意义。
+            for (int i = 0; i < _graph.Ordered.Count; i++)
+            {
+                var s = _graph.Ordered[i];
+                if (affectedSet.Contains(s)) continue;
+                for (int k = 0; k < s.ProducesList.Count; k++)
+                {
+                    var slot = s.ProducesList[k];
+                    if (!_writtenThisRun.Contains(slot))
+                        throw new FlowException(
+                            $"局部重算需要上游值，但槽 \"{slot.Name}\"（{s.Name} 产出）还没有值。先完整跑一次 Run()。");
+                }
+            }
+
+            // 关键差别：不清 _writtenThisRun。被跳过的上游步骤靠上一轮的标记继续有效。
+            _running = true;
+            _runError = null;
+            LastRunWasPartial = true;
+            StepStarted?.Invoke(null);
+
+            for (int i = 0; i < affected.Count; i++)
+            {
+                var step = affected[i];
+                step.InjectAll();
+
+                StepStarted?.Invoke(step);
+                _sw.Restart();
+                try
+                {
+                    step.RunInternal();
+                }
+                catch (Exception e)
+                {
+                    _runError = e;
+                    _running = false;
+                    throw;
+                }
+                finally
+                {
+                    _sw.Stop();
+                    step.LastMilliseconds = _sw.Elapsed.TotalMilliseconds;
+                    StepFinished?.Invoke(step);
+                }
+            }
+
+            _running = false;
+            _cursor = StageCount;
+            RunCount++;
+            RunCompleted?.Invoke();
             return this;
         }
 
@@ -320,7 +431,7 @@ namespace FlowKit
             sb.Append($"FlowKit  RunCount={RunCount}  Steps={_steps.Count}  Stages={StageCount}");
 
             if (_running) sb.Append($"  进行中 {_cursor}/{StageCount}");
-            else if (IsRunComplete) sb.Append("  已完成");
+            else if (IsRunComplete) sb.Append(LastRunWasPartial ? "  已完成（局部重算）" : "  已完成");
             sb.AppendLine();
 
             if (_graph == null)
