@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### Fixed
+
+- **运行期异常不再表现成"只跑了前几步"。** 之前某步 `Run` 抛异常时 `_cursor` 不动、`_running` 仍为 `true`，Inspector 一直显示"进行中"，看起来像步骤没执行；异常还会顺着 `OnInspectorGUI` 每次重绘重复刷屏。现在 `Pipeline` 记下 `RunError`、复位 `_running`、游标停在出错阶段；`PipelineHost.RunAll` / `RunAcrossFrames` 捕获后打一条 `LogError` 并置 `PipelineHost.RunError`，Inspector 顶部直接画红框，下一轮可直接 `BeginRun`，无需先 `AbortRun`。
+
+### Changed（文档）
+
+- `Docs/` 收口为单份 `开发规范.md`：旧的 `架构说明.md`、`步骤开发规范.md`、`Unity开发范式.md` 合并删除，内容按 `Runtime/` 的实际行为重写（已覆盖 0.4.0 的 `ConsumeOptional` / `FlowAsset`）。
+- `README.md` 里指向旧文档的两处链接改到 `Docs/开发规范.md`。
+- 同步更新分帧边界（第 5 节）、异常与中途放弃（第 9 节）、附录 A 行为速查中与运行失败相关的三条描述。
+
+### 待办（PENDING）
+
+- [ ] **文档维护**：`Docs/开发规范.md` 是唯一口径。框架行为一变（`Runtime/` 的类、生命周期时序、异常类型、分帧语义），**同一次改动里**同步更新对应章节——附录 A 的行为速查最容易漏。
+- [ ] **发版同步**：`CHANGELOG.md` 的 Added / Changed / Fixed 写全，`package.json`、`README.md`「版本」、`开发规范.md` 开头的版本号三处一起跟进。
+- [ ] **上游描述核对**：README 的「目录结构」与「自己验证」按实际仓库写；Unity 工程里的包副本没有 `tests/` 与 `FlowKit.csproj`，那边需要注明或补齐。
+
 ## [0.4.0] - 2026-11-28
 
 加可选依赖和流程资产。

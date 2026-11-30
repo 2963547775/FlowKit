@@ -31,7 +31,7 @@ namespace FlowKit.Unity
         [Tooltip("可选。填了就用资产里的步骤，忽略下面直接配的 _steps。")]
         public FlowAsset asset;
 
-        [Tooltip("按顺序列出步骤。同一个类型可以挂多次，每次是独立实例。")]
+        [Tooltip("按顺序列出步骤。同一个类型可以挂多次，每次是独立实例。列表顺序就是执行顺序。")]
         [SerializeReference]
         private List<StepBase> _steps = new List<StepBase>();
 
@@ -64,6 +64,9 @@ namespace FlowKit.Unity
         /// <summary>装配失败时的错误文本，供 Inspector 显示。成功时为 null。</summary>
         public string SetupError { get; private set; }
 
+        /// <summary>上一次运行失败的错误文本，供 Inspector 显示。成功时为 null。</summary>
+        public string RunError { get; private set; }
+
         /// <summary>装配完成。参数是刚建好的 Pipeline。</summary>
         public event Action<Pipeline> SetupCompleted;
 
@@ -77,9 +80,8 @@ namespace FlowKit.Unity
         protected virtual object BuildContext() => null;
 
         /// <summary>
-        /// 决定这条 Pipeline 由哪些步骤组成。默认把 Inspector 里配的 _steps 全加进来。
-        /// 想在代码里装配（不依赖 managed reference 的持久化）就重写这个方法，直接 new 步骤。
-        /// 注意顺序无所谓，框架会按声明重排。
+        /// 决定这条 Pipeline 由哪些步骤组成。默认把 Inspector 里配的 _steps 全加进来，顺序照列表。
+        /// 想在代码里定顺序就重写这个方法。
         /// </summary>
         protected virtual void ConfigureSteps(List<StepBase> into)
         {
@@ -150,6 +152,7 @@ namespace FlowKit.Unity
             }
 
             SetupError = null;
+            RunError = null;
 
             var p = new Pipeline();
 
@@ -200,7 +203,20 @@ namespace FlowKit.Unity
                 Debug.LogError($"[FlowKit] {name} 还没装配好，不能跑。", this);
                 return;
             }
-            _pipeline.Run();
+            RunError = null;
+
+            try
+            {
+                _pipeline.Run();
+            }
+            catch (Exception e)
+            {
+                // 运行期失败不能往上抛：抛进 Inspector 的 IMGUI 会每帧刷一次，
+                // 而且状态会永远停在"进行中"，看不出是跑炸了。
+                RunError = e.Message;
+                Debug.LogError($"[FlowKit] {name} 运行失败，本轮已中止：\n{e.Message}", this);
+                Debug.LogException(e, this);
+            }
         }
 
         /// <summary>开始新一轮，之后每帧自己调 RunNextStage。</summary>
@@ -234,7 +250,18 @@ namespace FlowKit.Unity
 
             while (_pipeline.IsRunning)
             {
-                _pipeline.RunStages(perFrame);
+                try
+                {
+                    _pipeline.RunStages(perFrame);
+                }
+                catch (Exception e)
+                {
+                    RunError = e.Message;
+                    Debug.LogError($"[FlowKit] {name} 运行失败，本轮已中止：\n{e.Message}", this);
+                    Debug.LogException(e, this);
+                    yield break;
+                }
+
                 if (_pipeline.IsRunComplete) break;
                 yield return null;   // 让出一帧
             }

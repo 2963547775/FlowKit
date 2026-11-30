@@ -34,6 +34,9 @@ namespace FlowKit
         private object _context;
         private bool _setupDone;
 
+        /// <summary>最近一次运行中抛出的异常。开始新一轮会清空。</summary>
+        private Exception _runError;
+
         /// <summary>本轮是否已开始且尚未跑完。</summary>
         private bool _running;
 
@@ -43,6 +46,11 @@ namespace FlowKit
         public int RunCount { get; private set; }
         public IReadOnlyList<StepBase> Steps => _steps;
         public bool IsSetup => _setupDone;
+
+        /// <summary>最近一次运行的异常；本轮正常跑完或还没跑过时为 null。</summary>
+        public Exception RunError => _runError;
+
+        public bool HasRunError => _runError != null;
 
         // ============================ 分帧状态 ============================
 
@@ -163,6 +171,7 @@ namespace FlowKit
             _running = true;
             _cursor = 0;
             _writtenThisRun.Clear();
+            _runError = null;
             StepStarted?.Invoke(null);
             return this;
         }
@@ -222,6 +231,14 @@ namespace FlowKit
                 try
                 {
                     step.RunInternal();
+                }
+                catch (Exception e)
+                {
+                    // 记下失败原因并终止本轮。否则游标会卡在半路，
+                    // 外部只看到"进行中"，分不清是没跑完还是跑炸了。
+                    _runError = e;
+                    _running = false;
+                    throw;
                 }
                 finally
                 {
