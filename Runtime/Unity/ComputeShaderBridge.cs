@@ -114,6 +114,21 @@ namespace FlowKit.Unity
                 _shader.SetBuffer(_kernel, name, entry.Buffer);
         }
 
+        /// <summary>
+        /// 把所有已注册的缓冲区扩到至少 capacity。
+        /// 一次派发通常同时写多个缓冲区（输入 → 输出），先调这个，
+        /// 避免只给其中一个扩容、另一个在派发或读回时溢出。
+        /// </summary>
+        public void EnsureCapacityAll(int capacity)
+        {
+            ThrowIfDisposed();
+            if (capacity <= 0)
+                throw new ArgumentOutOfRangeException(nameof(capacity), "容量必须大于 0。");
+
+            for (int i = 0; i < _registered.Count; i++)
+                EnsureCapacity(_registered[i], capacity);
+        }
+
         // ===================== 绑定与参数 =====================
 
         /// <summary>
@@ -228,7 +243,9 @@ namespace FlowKit.Unity
             var entry = Require(name);
             if (count < 0 || count > entry.Capacity)
                 throw new ArgumentOutOfRangeException(
-                    nameof(count), $"count 必须在 0..{entry.Capacity} 之间（当前缓冲区容量）。");
+                    nameof(count),
+                    $"要读 {count} 个元素，但缓冲区「{name}」只有 {entry.Capacity} 个。" +
+                    $"派发前先用 EnsureCapacityAll({count}) 把所有缓冲区备足。");
 
             int stride = Marshal.SizeOf<T>();
             if (stride != entry.Stride)

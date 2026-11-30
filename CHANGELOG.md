@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **`ComputeShaderBridge` 只扩被写入的那个缓冲区。** 第一版用 `SetData` 时只给该缓冲区扩容，输入扩到实际顶点数、输出仍停在预分配容量，读回时抛「count 必须在 0..N 之间」。现在提供 `EnsureCapacityAll(n)`，派发前把输入输出一起备足；`Read` 容量不足的报错改为直接说明「先用 EnsureCapacityAll」。
 - **运行期异常不再表现成"只跑了前几步"。** 之前某步 `Run` 抛异常时 `_cursor` 不动、`_running` 仍为 `true`，Inspector 一直显示"进行中"，看起来像步骤没执行；异常还会顺着 `OnInspectorGUI` 每次重绘重复刷屏。现在 `Pipeline` 记下 `RunError`、复位 `_running`、游标停在出错阶段；`PipelineHost.RunAll` / `RunAcrossFrames` 捕获后打一条 `LogError` 并置 `PipelineHost.RunError`，Inspector 顶部直接画红框，下一轮可直接 `BeginRun`，无需先 `AbortRun`。
 
 ### Changed（文档）
