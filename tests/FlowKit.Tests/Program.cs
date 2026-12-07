@@ -22,6 +22,7 @@ namespace FlowKit.Tests
             Report();
             FrameSplit();
             FrameBudget();
+            RunWholeRound();
             BeginRunTwice();
             AbortAndRestart();
             DisposeAfterFailedSetup();
@@ -232,6 +233,31 @@ namespace FlowKit.Tests
                 Check.Eq(1, p.RunStages(5), "只剩 1 个阶段，多要也只跑 1 个");
                 Check.True(p.IsRunComplete, "跑完");
                 Check.Eq(12, p.Read(Slots.Total), "Total");
+
+                p.Dispose();
+            });
+        }
+
+        private static void RunWholeRound()
+        {
+            Check.Case("Run() 一口气跑完要收尾：状态为已完成，能直接再跑一轮", () =>
+            {
+                var p = new Pipeline().Add(new NumberSource()).Add(new Doubler()).Add(new Summer());
+                p.Setup();
+
+                p.Run();
+
+                // Run() 用 RunStages(StageCount) 推，阶段数刚好等于上限，
+                // 曾经在"推进到末尾"那一步被上限提前拦住，收尾没做：游标到头、
+                // 进度 100%，但一直是"进行中"，下一次 Run 直接抛"本轮还没跑完"。
+                Check.Eq(3, p.CurrentStage, "CurrentStage 停在末尾");
+                Check.True(!p.IsRunning, "跑完不在进行中");
+                Check.True(p.IsRunComplete, "跑完算已完成");
+                Check.Eq(1f, p.Progress, "Progress=1");
+
+                p.Run();
+                Check.Eq(2, p.RunCount, "可以直接再跑一轮");
+                Check.Eq(12, p.Read(Slots.Total), "第二轮 Total 正确");
 
                 p.Dispose();
             });

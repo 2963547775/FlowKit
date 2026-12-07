@@ -1,8 +1,8 @@
 {
   "name": "com.caal.flowkit",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "displayName": "FlowKit",
-  "description": "Unity 用的流程编排包：强类型数据槽、声明式依赖、自动拓扑排序、三段生命周期、可分帧执行、Inspector 里配步骤。内核零引擎依赖，可单独用纯 C# 测试。",
+  "description": "Unity 用的流程编排包：强类型数据槽、声明式依赖、自动拓扑排序、三段生命周期、可分帧执行、连续运行与步骤流控、Inspector 里配步骤。内核零引擎依赖，可单独用纯 C# 测试。",
   "unity": "6000.0",
   "keywords": [
     "pipeline",

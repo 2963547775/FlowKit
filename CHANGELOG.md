@@ -2,10 +2,18 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.5.0] - 2026-12-07
+
+加连续运行、步骤流控、编辑器每帧驱动，以及 GPU 管道封装。
 
 ### Added
 
+- **`RunMode.Continuous`**：每帧持续跑整轮（流式加载、持续消费队列这类场景）。三个参数：`roundsPerFrame`（一帧最多开几轮）、`frameBudgetMs`（每帧时间预算，0 = 不限）、`roundInterval`（两轮之间最小间隔）。配套 `StartContinuous()` / `StopContinuous()` / `RequestUpdate()`、`IsContinuousActive` / `IsPaused` / `RoundCount` / `LastTickSteps`、事件 `RoundCompleted(pipeline, skipped)` / `ContinuousStopped`。`TickContinuous(nowSeconds, budgetMs)` 是唯一的推进入口，Play 模式的 `Update` 和编辑器驱动都调它。
+- **跨帧预算 `Pipeline.RunSlice(budgetMs)`**：每跑完一个步骤检查一次累计耗时，超了就返回 `Suspended` 并把游标停在"下一步"；下次调用从同一步继续。返回 `Completed` / `Suspended` / `Failed`。粒度是**步骤边界**：已经开始的步骤一定跑完，单步耗时超过预算时它仍独占一次调用（`ComputeShaderBridge.Read` 这种 GPU 同步回读切不开）。配套 `SliceResult` 枚举、`IsMidRound` / `NextStep` / `StepsDoneThisRound` / `StagesDoneThisRound`。
+- **步骤流控**：`StepBase.SkipRound(reason)` / `StepBase.HaltUntilUpdate(reason)`，对应 `StepFlow` 枚举。`SkipRound` 让本步骤之后的步骤全不跑、槽保留上一轮的值、本轮正常结束（`RunCount++`、`LastRoundSkipped`），不算错误；`Stop` 额外让连续运行转入挂起。**首轮保护**：若剩余步骤要读的槽从来没产出过（跨轮判断），请求被忽略并置 `SkipWasRejected`，避免下游读空值；跳过被接受时，下游仍有旧值的槽会重新记成本轮已产出。`Pipeline.RequestFlow` 为内部入口，一轮内以第一个请求为准。
+- **编辑器模式每帧驱动**（`Editor/PipelineHostEditorDriver.cs`）：Edit 模式下 `PipelineHost` 的 `Awake`/`Update`/`OnDisable` 都不触发（组件没有 `[ExecuteAlways]`），所以由 `EditorApplication.update` 提供心跳——每 tick 对 `mode == Continuous` 且启用的宿主调 `Build()`（若未装配）与 `TickContinuous()`；装配/释放责任随之转到 driver，`AssemblyReloadEvents.beforeAssemblyReload`、`playModeStateChanged`（进 Play 前）、`EditorApplication.quitting` 三个时机调 `ReleasePipeline()`，漏一个就会漏 GPU 缓冲。宿主列表用 `hierarchyChanged` 置失效 + 下一次 tick 重扫，不每 tick `FindObjectsByType`。连续 3 次失败自动拉黑该宿主并报错，不拖垮编辑器循环。`SceneView.RepaintAll()` 节流到 30Hz 且只在真跑过步骤时执行。菜单 `Tools/FlowKit/编辑器驱动` 是全局开关（`EditorPrefs`）。
+- **`PipelineHost.ReleasePipeline()`**：单独释放已装配的 Pipeline，供编辑器驱动在没有生命周期回调时使用。
+- `PipelineHostInspector` 增加 `Continuous` 三参数、编辑器驱动开关与"没在跑的原因"、连续运行状态（轮数 / 是否挂起 / 下一步是谁 / 上一轮是否被跳过 / 跳过被拒的警告）。
 - **`ComputeShaderBridge`**（`Runtime/Unity/ComputeShaderBridge.cs`，命名空间 `FlowKit.Unity`）：一个 compute kernel 的 GPU 管道封装。负责结构化缓冲区的注册 / 按需扩容 / 释放 / 绑定、标量与向量参数设置、按元素数派发（线程组大小从 kernel 的 `[numthreads]` 读，C# 侧不手算）、同步读回。`Bind` 在 shader 为空、平台不支持 compute、kernel 名找不到时抛 `FlowException`，经 `RunError` 显示在 Inspector 红框，不会静默跳过。`SetData` / `Read` 校验泛型元素的字节数与注册 stride 一致。
 - **`ComputeShaderBridge.ReleaseBuffers()`**：立刻释放所有缓冲区的显存，保留注册表与容量记录，下次 `EnsureCapacity` 按需重建。同步读回拿到数据后就不必让缓冲区一直挂到 `Teardown`。
 - **局部重算**：`Pipeline.RunFrom(StepBase)` / `Pipeline.CollectFrom(StepBase)`、`PipelineHost.RunFrom(StepBase)`、`Graph.Dependents`（产出者 → 消费者的反向边）。只重算指定步骤及其下游闭包，上游沿用上一次运行留在槽表里的值。前置条件是上游槽已有值，没跑过就调用会抛 `FlowException` 并指出缺哪个槽，而不是让下游读到空值。`Pipeline.LastRunWasPartial` 标记这是局部重算，报告里显示「已完成（局部重算）」。
@@ -13,17 +21,27 @@
 - `PipelineHost.OnDisable` 在编辑器下释放 `Pipeline`（运行期仍由 `OnDestroy` 负责），避免禁用组件或脚本重编译时 GPU 缓冲区挂到域重载。
 - 开发规范新增 5.6 节「GPU 管道交给 `ComputeShaderBridge`」、5.7 节「编辑器调参：只重算受影响的步骤」；1.1 节第 2 条补上 `RunFrom` 这个受控例外的说明。
 
-### Fixed
+### Changed
 
-- **`ComputeShaderBridge` 只扩被写入的那个缓冲区。** 第一版用 `SetData` 时只给该缓冲区扩容，输入扩到实际顶点数、输出仍停在预分配容量，读回时抛「count 必须在 0..N 之间」。现在提供 `EnsureCapacityAll(n)`，派发前把输入输出一起备足；`Read` 容量不足的报错改为直接说明「先用 EnsureCapacityAll」。
-- **运行期异常不再表现成"只跑了前几步"。** 之前某步 `Run` 抛异常时 `_cursor` 不动、`_running` 仍为 `true`，Inspector 一直显示"进行中"，看起来像步骤没执行；异常还会顺着 `OnInspectorGUI` 每次重绘重复刷屏。现在 `Pipeline` 记下 `RunError`、复位 `_running`、游标停在出错阶段；`PipelineHost.RunAll` / `RunAcrossFrames` 捕获后打一条 `LogError` 并置 `PipelineHost.RunError`，Inspector 顶部直接画红框，下一轮可直接 `BeginRun`，无需先 `AbortRun`。
-
-### Changed（文档）
-
+- `PipelineHost.Start` 在 `Continuous` 模式下调 `StartContinuous()`；`Update` 只在 `Continuous` 下推进。
+- `Pipeline.Progress` 改为按 `StepsDoneThisRound / 总步骤数` 计算，挂起在中途时也能看出走到哪；`GetReport()` 用 `→` 标出下一步，并在本轮被请求提前结束时标注原因。
+- `PipelineHost.OnDisable` / `OnDestroy` 统一走 `ReleasePipeline()`。
+- **开发规范**：1 节与 1.1 节重写——不再是"每帧跑一轮禁止"，而是明确 `Continuous` 适合什么、不适合什么，以及仍然成立的六条机制代价；5.5 节补 `SkipRound` 例外；新增 5.8 节「步骤可以请求结束本轮」；9 节改写为"跨帧切点是步骤边界"，补 `RunMode` 四选一与三个参数的真实含义；附录 A、B、C 同步。
 - `Docs/` 收口为单份 `开发规范.md`：旧的 `架构说明.md`、`步骤开发规范.md`、`Unity开发范式.md` 合并删除，内容按 `Runtime/` 的实际行为重写（已覆盖 0.4.0 的 `ConsumeOptional` / `FlowAsset`）。
 - `README.md` 里指向旧文档的两处链接改到 `Docs/开发规范.md`。
 - 同步更新分帧边界（第 5 节）、异常与中途放弃（第 9 节）、附录 A 行为速查中与运行失败相关的三条描述。
 - 附录 C「本工程现状对照」改为实际形态：`Terrain/` 已按四目录范式归位（`Slots/`、`Steps/`、`Hosts/`，另有 `Shaders/`、`Editor/`），不再描述已过时的扁平四文件。
+
+### Fixed
+
+- **`Run()` / `RunAll()` 永远收不了尾，环节停在"进行中 100%"，再点一次就抛"本轮还没跑完"。** `Run()` 用 `RunStages(StageCount)` 推整轮，而 `Pump` 里"推进到下一阶段"的那一步先判断 `stagesThisPump >= maxStages`：四个阶段刚好等于上限，于是最后一次推进直接 `return false`，`CompleteRun()` 没跑到。结果游标停在 `StageCount`、进度 100%、`IsRunComplete` 却是 false。修法是末尾推进后先判断 `_cursor >= StageCount` 再 break 去收尾，不受 `maxStages` 限制。
+- **`SkipRound` 每一轮都被拒，导致连续运行空转。** 首轮保护的判据原来用 `_writtenThisRun`（本轮写过没），而每轮 `BeginRun` 都会清空它、下游此时还没跑，于是"跳过"永远被判定为不安全，请求全被忽略：地形实测 647 轮都在把同一块重算一遍（每轮 ~38ms），Inspector 那条"SkipRound 被忽略"的警告一直亮着。改成按 `_values` 判断"这个槽跨轮有没有值"，只有真正的第一次运行才会拒绝。
+- **跳过时下游槽会从 `_writtenThisRun` 里消失**，外部 `Read` 会抛"本轮没有产出"。现在跳过会把下游仍有旧值的槽重新记为本轮已产出，与"槽保留上一轮的值"这个语义一致。
+- **Inspector 每帧重绘。** 连续运行状态下 `OnInspectorGUI` 每帧 `Repaint()`，面板持续闪烁；改为 10Hz 节流。
+- **`PipelineHostEditorDriver` 释放时机**：Edit 模式没有 `OnDisable`，`Pipeline.Dispose()`（进而 `ComputeShaderBridge` 的原生缓冲）必须由驱动在域重载 / 进 Play / 退出编辑器时调，否则改一次脚本就漏一次显存。
+- **地形流式链去掉手工 `reuse` 约定**：`ChunkPlanStep` 找不到待建块时调 `SkipRound`，下游三步的 `reuse` 早退分支全部删除（`ChunkHandle.reuse` 字段一并移除）。原来那套靠注释维持的约定，漏写一处就静默重复提交上一轮的产物。
+- **`ComputeShaderBridge` 只扩被写入的那个缓冲区。** 第一版用 `SetData` 时只给该缓冲区扩容，输入扩到实际顶点数、输出仍停在预分配容量，读回时抛「count 必须在 0..N 之间」。现在提供 `EnsureCapacityAll(n)`，派发前把输入输出一起备足；`Read` 容量不足的报错改为直接说明「先用 EnsureCapacityAll」。
+- **运行期异常不再表现成"只跑了前几步"。** 之前某步 `Run` 抛异常时 `_cursor` 不动、`_running` 仍为 `true`，Inspector 一直显示"进行中"，看起来像步骤没执行；异常还会顺着 `OnInspectorGUI` 每次重绘重复刷屏。现在 `Pipeline` 记下 `RunError`、复位 `_running`、游标停在出错阶段；`PipelineHost.RunAll` / `RunAcrossFrames` 捕获后打一条 `LogError` 并置 `PipelineHost.RunError`，Inspector 顶部直接画红框，下一轮可直接 `BeginRun`，无需先 `AbortRun`。
 
 ### 待办（PENDING）
 

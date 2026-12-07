@@ -26,7 +26,7 @@ Unity 用的多步流程编排包。你要跑一段"先算 A，再用 A 算 B"�
 Package Manager → Add package from git URL：
 
 ```
-https://github.com/2963547775/FlowKit.git#v0.4.0
+https://github.com/2963547775/FlowKit.git#v0.5.0
 ```
 
 或者把仓库拷进 `Packages/` 当 embedded package。
@@ -40,8 +40,11 @@ https://github.com/2963547775/FlowKit.git#v0.4.0
 | 字段 | 含义 |
 |---|---|
 | Steps | 按顺序列步骤。同一类型可以挂多次，每次是独立实例 |
-| Mode | `OnStart` 一口气跑完 / `AcrossFrames` 每帧跑几个阶段 / `Manual` 由外部驱动 |
+| Mode | `OnStart` 一口气跑完 / `AcrossFrames` 每帧跑几个阶段 / `Continuous` 每帧推一轮 / `Manual` 由外部驱动 |
 | Stages Per Frame | `AcrossFrames` 模式下每帧跑几个阶段，1 最稳 |
+| Rounds Per Frame | `Continuous` 模式下每帧最多推几轮 |
+| Frame Budget Ms | `Continuous` 模式下每帧的时间预算，默认 8。按步骤累加，超了就留到下一帧 |
+| Round Interval | 两轮之间的最小间隔（秒），0 = 每帧都推 |
 | Log Report On Complete | 跑完把耗时报告打到 Console |
 
 生命周期跟着组件走：`Awake` 装配、`Start` 起跑、`OnDestroy` 释放。装配失败会在 Console 打出是哪个槽缺产者或哪个环，组件自动禁用，不会带着坏流程继续跑。
@@ -87,6 +90,65 @@ float pct = p.Progress;    // 0~1，给进度条
 | `RunCount` | 完整跑完的轮数。被 `AbortRun` 的半轮不计 |
 
 分帧中途也能 `Read` 已跑完阶段的产物，所以"跑到一半就先把已有结果画出来"是可以的。
+
+## 连续运行
+
+`RunMode.Continuous`：每帧推一轮，一直到宿主被停掉。适合"每帧都要重新算一遍"的东西（地形流式加载、模拟步进）。
+
+```csharp
+host.StartContinuous();                          // 或把 mode 设成 Continuous，Start 里自动起
+host.TickContinuous(Time.unscaledTimeAsDouble, 8); // 每帧调一次；PipelineHost 自己调，编辑器由驱动调
+host.StopContinuous();
+```
+
+时间预算是**步骤级**的，不是阶段级：
+
+```csharp
+p.RunSlice(8);   // 跑几步，累计超过 8ms 就停；返回 Completed / Suspended / Failed
+```
+
+- 已经开始的那一步一定跑完——跨帧只能切在步骤之间，切不进步骤内部。
+- 超时挂起时游标留在原步骤，下一次 `RunSlice` 从同一步继续，不会重跑已经跑完的步骤。
+- 所以"一个步骤本身要 20ms"时，预算再小也拦不住这 20ms。要让单帧不爆，得把那一步本身做小，而不是调预算。
+
+| 成员 | 含义 |
+|---|---|
+| `StartContinuous()` / `StopContinuous()` | 起停。停之前已经在跑的那一轮会跑完 |
+| `IsContinuousActive` / `IsPaused` / `IsStoppedByError` | 连续运行状态 |
+| `RoundCount` | 已推了几轮 |
+| `RequestUpdate()` | 步骤请求 `HaltUntilUpdate` 之后，用它恢复 |
+
+编辑器模式下（没进 Play）也走同一套：`Editor/PipelineHostEditorDriver.cs` 用 `EditorApplication.update` 当心跳，负责装配、推进、以及在域重载 / 进 Play / 退出编辑器时释放。`PipelineHost` 自己不加 `[ExecuteAlways]`，生命周期一行没动。开关在 `Tools/FlowKit/编辑器驱动`。
+
+## 步骤控制流程
+
+步骤可以在 `Run` 里告诉框架"接下来怎么走"，不用让下游每一步都自己判断"这次有没有活"：
+
+```csharp
+protected override void Run()
+{
+    if (!Table.NeedsWork(out string why))
+    {
+        Emit(Slots.Stats, Table.LastStats);   // 先给下游一个有效产物
+        SkipRound(why);                        // 本轮剩下的步骤不跑
+        return;
+    }
+    ...
+}
+```
+
+| 请求 | 效果 |
+|---|---|
+| `SkipRound(原因)` | 本轮剩下的步骤不跑，槽保留上一轮的值，本轮照常计入 `RunCount`，并置 `LastRoundSkipped` |
+| `HaltUntilUpdate(原因)` | 同上，另外把本轮标记成"等外部唤醒"，宿主进入 `IsPaused`，直到调 `RequestUpdate()` |
+| `StepFlow.Stop` | 本轮直接结束 |
+
+跳过有两条保护：
+
+- 下游必需消费的槽**从来没产出过**时，请求会被忽略并跑完（`SkipWasRejected`），避免第一次运行就跳过读到空值。判据是"跨轮有没有值"，不是"本轮写没写"。
+- 被跳过时，下游那些还有旧值的槽会被重新记成本轮已产出，所以外部 `Read` 拿到的仍是上一轮的结果，不会因为跳过而抛异常。
+
+"有没有活"只判断一处，放在第一环。让每个下游步骤各写一句"没活就 return"看着等价，实际漏一个就会静默重复提交上一轮的产物。
 
 ## 三个概念
 
@@ -200,22 +262,23 @@ FlowKit  RunCount=1  Steps=3  Stages=3  已完成
 
 ## 在 Inspector 里看流程
 
-挂上 `PipelineHost` 后，Inspector 下半部分就是只读面板（`Editor/PipelineHostInspector.cs`）：
+挂上 `PipelineHost` 后，Inspector 下半部分就是只读面板（`Editor/PipelineHostInspector.cs`），编辑器和 Play 都能看：
 
-- 非 Play 模式：只提示"阶段划分运行时可见"，不误导你按配置顺序理解。
-- Play 模式：按阶段列出每一步，标当前阶段，给每步的毫秒耗时和「读[..] 写[..]」。
+- 按阶段列出每一步，标当前阶段，给每步的毫秒耗时和「读[..] 写[..]」，跑过的步骤标当前挂在哪一步。
+- 连续运行时显示轮数、是不是挂起、下一步是谁、上一轮有没有被步骤请求提前结束。
+- 非 Play 模式多两样：编辑器驱动的开关（关了就不再自动推）、以及「编辑器里装配并跑一次」按钮。
 - 底部两个按钮：复制报告到剪贴板、打印报告到 Console。
 
-面板**不改任何状态**，也没有"运行"按钮——跑不跑由 `mode` 决定，要手动跑就调 `RunAll()`。
+面板不改流程本身；编辑模式下的自动重算只在参数变化后按步骤的 `livePreview` / `rebuildOnPreview` 决定，且只在非 `Continuous` 模式下才会替你调 `RunAll`——`Continuous` 由驱动推进，面板不插手半轮。
 
-跨帧跑的时候面板会自动重绘，方便看着阶段一个个过去。
+连续运行或跨帧跑的时候面板会自动重绘（10Hz 节流），方便看着阶段一个个过去。
 
 ## 目录结构
 
 ```
 Runtime/Core/    内核，零引擎依赖（asmdef 里 noEngineReferences: true）
 Runtime/Unity/   Unity 层，PipelineHost、Profiler 钩子（引用 FlowKit + UnityEngine）
-Editor/          只读 Inspector 面板（FlowKit.Editor，仅编辑器）
+Editor/          Inspector 面板 + 编辑器每帧驱动（FlowKit.Editor，仅编辑器）
 tests/           纯 C# 自测，dotnet run 即可
 ```
 
@@ -230,18 +293,18 @@ dotnet build FlowKit.csproj
 dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 ```
 
-21 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、重复 BeginRun、Abort 后重跑、装配失败后解绑复生、跨轮残留值、阶段视图对外可读、可选读（无产出者 / 不参与排序 / 不残留）。
+22 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、`Run()` 收尾、重复 BeginRun、Abort 后重跑、装配失败后解绑复生、跨轮残留值、阶段视图对外可读、可选读（无产出者 / 不参与排序 / 不残留）。
 
 ## 已知限制
 
 - **步骤里别放要持久保存的配置。** `Steps` 字段用的是 `[SerializeReference]`，脚本重新编译后这些实例可能被重建，实例上的字段值保不住。要在面板里配参数，放到 `PipelineHost` 的普通字段上，或者放到 ScriptableObject 里，用 `BuildContext()` 递进去。
-- **分帧粒度是阶段，不是步骤。** 同一阶段内的步骤会在一帧里全部跑完，一个跑不完的阶段不能拆开。
-- **`Pipeline` 不跨线程。** 一个 `Pipeline` 实例只能在一处被 `Run`。
-- `Runtime/Unity` 与 `Editor` 两层都在 `6000.6.5f1` 的 `UnityEngine.dll` / `UnityEditor.dll` 上编译通过（0 警告 0 错误），但**还没在编辑器里实际打开过面板**。面板报错把 Console 内容发我。
+- **跨帧的切点在步骤之间。** 已经开始的步骤一定跑完，一个步骤内部没法暂停；单步耗时超过预算时它照样独占那一帧。`AcrossFrames` 的粒度是阶段，`Continuous` 的粒度是步骤，两者都切不进步骤内部。
+- **`Pipeline` 不跨线程。** 一个 `Pipeline` 实例只能在一处被 `Run`；把它挪到后台线程没意义——步骤里多数操作（GPU 派发、Mesh、Renderer）本来就只有主线程能用。
+- `Runtime/Unity` 与 `Editor` 两层都在 `6000.6.5f1` 的 `UnityEngine.dll` / `UnityEditor.dll` 上编译通过（0 警告 0 错误）。
 
 ## 版本
 
-当前 `0.4.0`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
+当前 `0.5.0`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
 
 ## License
 

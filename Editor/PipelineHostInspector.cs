@@ -29,6 +29,20 @@ namespace FlowKit.Editor
         /// <summary>拖动滑条时会连续改值，静默这么久再重算。</summary>
         private const double RerunDelay = 0.3;
 
+        /// <summary>自动重绘的最小间隔。连续运行每 tick 都在动，不节流会一直重画整个面板。</summary>
+        private const double AutoRepaintInterval = 0.1;
+
+        private static double _lastAutoRepaint;
+
+        /// <summary>节流后的 Repaint，只给"状态在变所以想刷新"的地方用。</summary>
+        private void AutoRepaint()
+        {
+            double now = EditorApplication.timeSinceStartup;
+            if (now - _lastAutoRepaint < AutoRepaintInterval) return;
+            _lastAutoRepaint = now;
+            Repaint();
+        }
+
         private double _lastChangeAt;
         private StepBase _pendingStep;
         private bool _pendingStructural;
@@ -67,6 +81,17 @@ namespace FlowKit.Editor
 
             bool hasRun = host.Pipeline != null && host.Pipeline.RunCount > 0;
             bool rebuild = structural || step == null || step.rebuildOnPreview;
+
+            if (host.mode == RunMode.Continuous)
+            {
+                // 连续运行由驱动推进，这里只负责重建，绝不插手 Run——
+                // 半轮进行中调 RunAll 会撞上"本轮还没跑完"。
+                host.ReleasePipeline();
+                host.Build();
+                if (host.IsReady) host.StartContinuous();
+                Repaint();
+                return;
+            }
 
             if (rebuild || !hasRun || !host.IsReady)
             {
@@ -139,7 +164,18 @@ namespace FlowKit.Editor
 
             EditorGUILayout.Space(4);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("mode"));
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("stagesPerFrame"));
+
+            if (host.mode == RunMode.Continuous)
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("roundsPerFrame"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("frameBudgetMs"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("roundInterval"));
+            }
+            else
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("stagesPerFrame"));
+            }
+
             EditorGUILayout.PropertyField(serializedObject.FindProperty("logReportOnComplete"));
 
             // 菜单回调设下的类型，在这里插入
@@ -286,6 +322,62 @@ namespace FlowKit.Editor
 
         // ============================ 运行状态（只读） ============================
 
+        /// <summary>编辑器驱动是否在跑这个宿主，以及没跑的原因。</summary>
+        private void DrawEditorDriverStatus(PipelineHost host)
+        {
+            bool driverOn = PipelineHostEditorDriver.Enabled;
+            bool willDrive = driverOn && host.isActiveAndEnabled;
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUILayout.LabelField("编辑器每帧驱动", GUILayout.Width(120));
+                bool on = EditorGUILayout.Toggle(driverOn, GUILayout.Width(20));
+                if (on != driverOn)
+                {
+                    PipelineHostEditorDriver.Enabled = on;
+                    PipelineHostEditorDriver.InvalidateCache();
+                }
+                GUILayout.Label(on ? "开" : "关（Tools/FlowKit/编辑器驱动）", EditorStyles.miniLabel);
+            }
+
+            if (host.mode != RunMode.Continuous)
+            {
+                EditorGUILayout.HelpBox("mode 不是 Continuous，编辑器驱动不会推它。", MessageType.None);
+                return;
+            }
+
+            if (!willDrive)
+                EditorGUILayout.HelpBox("没在跑：组件未启用，或全局驱动开关是关的。", MessageType.None);
+        }
+
+        /// <summary>连续运行状态：轮数、是否挂起、停在哪一步。</summary>
+        private static void DrawContinuousStatus(PipelineHost host)
+        {
+            var p = host.Pipeline;
+            if (p == null || host.mode != RunMode.Continuous) return;
+
+            EditorGUILayout.Space(2);
+            EditorGUILayout.LabelField("连续运行", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("轮数", host.RoundCount.ToString());
+            EditorGUILayout.LabelField("状态",
+                !host.IsContinuousActive ? "未启动" :
+                host.IsPaused ? "已挂起（等 RequestUpdate）" : "运行中");
+
+            if (p.IsMidRound)
+            {
+                var next = p.NextStep;
+                EditorGUILayout.HelpBox(
+                    "本轮跨帧挂起中，下一步：" + (next != null ? next.Name : "（收尾）"), MessageType.None);
+            }
+
+            if (p.LastRoundSkipped)
+                EditorGUILayout.LabelField("上一轮", "被步骤请求提前结束：" + p.LastFlow);
+
+            if (p.SkipWasRejected)
+                EditorGUILayout.HelpBox(
+                    "有一次 SkipRound 被忽略：下游还有必需读的槽没值。原因：" + p.LastFlowReason, MessageType.Warning);
+        }
+
         private void DrawRuntimeStatus(PipelineHost host)
         {
             EditorGUILayout.Space(8);
@@ -293,10 +385,7 @@ namespace FlowKit.Editor
 
             if (!Application.isPlaying)
             {
-                EditorGUILayout.HelpBox(
-                    "编辑器模式：点下面的按钮装配并跑一次，不用进 Play。\n" +
-                    "结果会留在场景里，再点一次会先释放上一次再重建。",
-                    MessageType.Info);
+                DrawEditorDriverStatus(host);
 
                 if (GUILayout.Button("编辑器里装配并跑一次", GUILayout.Height(24)))
                 {
@@ -305,6 +394,8 @@ namespace FlowKit.Editor
                     Repaint();
                 }
             }
+
+            DrawContinuousStatus(host);
 
             if (!string.IsNullOrEmpty(host.SetupError))
             {
@@ -329,7 +420,7 @@ namespace FlowKit.Editor
             DrawStages(p);
             DrawFooter(p, host);
 
-            if (Application.isPlaying && p.IsRunning) Repaint();
+            if (host.IsContinuousActive || (Application.isPlaying && p.IsRunning)) AutoRepaint();
         }
 
         private static void DrawSummary(Pipeline p)

@@ -143,6 +143,33 @@ namespace FlowKit
         /// <summary>读某个槽的值。只用于本步骤自己产出后又要在同一轮里用的场景。</summary>
         protected T ReadLocal<T>(Slot<T> slot) => _owner.ReadSlot(slot, this);
 
+        // ===================== 流程控制 =====================
+
+        /// <summary>
+        /// 本轮到此为止：本步骤之后的所有步骤都不跑，槽保留上一轮的值。
+        /// 在 Run 里调用，跑完本步骤后由 Pipeline 执行。
+        ///
+        /// 典型用法：本步骤就是"判断这次有没有活"的那一环，没活直接调它，
+        /// 下游不必各自写早退逻辑。
+        ///
+        /// 不报错。但若剩余步骤还有必需消费的槽此刻没有值（比如第一轮），
+        /// 请求会被忽略，流程照常跑完——否则下游只会读到空值。
+        /// </summary>
+        protected void SkipRound(string reason = null)
+        {
+            _owner?.RequestFlow(StepFlow.SkipRound, reason, this);
+        }
+
+        /// <summary>
+        /// 本轮到此为止，并且让连续运行挂起，直到外部调 PipelineHost.RequestUpdate()。
+        /// 适合"跑完一批就彻底停，等外部事件再唤醒"的场景。
+        /// 忘记唤醒的表现是流程不动，排查时先看这个。
+        /// </summary>
+        protected void HaltUntilUpdate(string reason = null)
+        {
+            _owner?.RequestFlow(StepFlow.Stop, reason, this);
+        }
+
         // ===================== 生命周期 =====================
 
         /// <summary>装配一次。适合建长生命周期资源。</summary>
