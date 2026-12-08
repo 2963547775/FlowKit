@@ -2,6 +2,94 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.1] - 2026-12-08
+
+只加观测，不动调度。目的是让 Inspector 一眼看出"这一帧跨没跨帧、预算打满没有、谁在吃时间"。
+
+### Added
+
+- **`Pipeline.SlicesThisRound`**：本轮被切成几片，`BeginRun` 归零，每次 `Pump` +1。`1` = 没跨帧。
+- **`Pipeline.SliceBudgetMilliseconds` / `LastSliceMilliseconds` / `SliceElapsedMilliseconds`**：本片预算（`0` = 不限）、上一片实际耗时、当前片已用耗时（实时，给进度条用）。
+- **`StepBase.RunCountThisRound`**：本轮进入这步的迭代器几次，`> 1` 就是被切开了。**`StepBase.TotalMillisecondsThisRound`**：本轮在这步上累计耗时（所有片相加）——跨片的步骤不能再用 `LastMilliseconds` 估算整步开销。
+- **`PipelineHost.LastTickMilliseconds` / `LastTickSlices` / `LastTickRounds` / `LastTickBudgetMilliseconds` / `LastTickSliced`**：上一帧推进的总耗时、片数、轮数、预算，以及"这一帧是否跨片"。
+- **Inspector「时序」块**：结论行（`本帧 4.21 / 8.0 ms　3 片　跨帧：是（某步 第 N 片）`）+ 预算条（>85% 黄、>98% 红、超预算时结论行转警告）+ 小字明细（预算 / 上一片 / 本轮片数 / 本帧轮数与步数 / 挂起原因）。
+- **`ComputeShaderBridge.Read<T>(name, destination, count)`**：读回写进调用方给的数组。原来的 `Read<T>(name, count)` 保留，内部先 `new` 再调它。250k 个 `float` 是 1 MB，每帧 `new` 一次直接进大对象堆——句柄被池复用、缓冲区长度不变时应当用这个重载。
+- **Inspector 每步一行改成条形**：条形长度 = 该步本轮累计耗时占本轮总耗时，`×N片 ⟳` 标出被切开的步骤，挂起中的步骤名加 `█` 前缀并写"第 N 次"。
+
+### Changed
+
+- **`Pipeline.GetReport()` 的每步耗时改成「本轮累计」并附片数**：`12.345 ms ×3片`。原来打的是 `LastMilliseconds`（最后一片），跨片时严重低估。
+- `ResetRoundState` / `RunFrom` 现在一并归零 `SlicesThisRound` 与每步的 `RunCountThisRound` / `TotalMillisecondsThisRound`；`RunFrom` 不再沿用上一轮的统计。
+- Inspector 去掉与「时序」块重复的"本轮跨帧挂起中，下一步…"与"停在步骤中途…"两段文案。
+
+### 验证
+
+- `Runtime` 与 `Editor` 两层在 `6000.6.5f1` 的 Managed dll 上 **0 错误 0 警告**。
+- `suspendtest` 新增第 11 节 14 项（片数等于实际切片次数、每步进入次数等于片数、累计 ≥ 末片、新一轮全部归零、不限预算只切一片且预算记 0），10 节共 49 项全通过。
+- 仓库自测 `tests/FlowKit.Tests` 迁到迭代器签名，并补 3 项观测断言，共 25 项全通过（CI 会跑）。
+- 实测：60 次迭代 × 0.25 ms、预算 1.2 ms → 13 片，`RunCountThisRound = 13`，累计 15.013 ms。
+## [0.7.0] - 2026-12-08
+
+**BREAKING**：`StepBase.Run` 的签名变了，所有既有步骤要改。换来的东西是：想挂起就在循环里写一行 `yield return null`，不用再把循环变量搬成字段、也不用自己写游标复位。
+
+### Changed
+
+- **`StepBase.Run` 从 `void Run()` 改成 `protected abstract IEnumerator Run()`**。步骤写成迭代器，切点用 `yield return null` 标，框架在**每个 yield 处**决定继续还是挂起。不可切分的步骤在末尾写一句 `yield break;` 就行，语义与 0.6.0 完全一致。
+- **`Pipeline.RunOneStep` 改成驱动迭代器**：`while (_stepIterator.MoveNext())` 循环，每轮先看步骤有没有手工 `Suspend()`，再看切片预算用完没有；超预算就停在当前 yield 处返回 `Suspended`，游标不推进、迭代器留着，下一片从同一个 yield 后面接着跑。进度由编译器生成的状态机保存，不再依赖"把循环变量提升成成员字段"这种约定。
+- **切片计时改用整数 tick**：`_sliceBudget` / `_sliceSw` 删除，改成 `_sliceBudgetTicks` / `_sliceStartTicks`，预算检查是 `Stopwatch.GetTimestamp()` 相减（约 20 ns），比原先 `Elapsed.TotalMilliseconds` 的属性链（约 28 ns）省一点。按 49 块 × 每轮 3087 次检查算是 87 µs → 62 µs。
+- `RunSlice(budgetMs)` 与无限预算入口的行为不变；自动挂起时 `SuspendedReason` 默认写「切片预算用完」。
+
+### Added
+
+- `StepBase.BeginRun()`（`internal`，`=> Run()`），取迭代器的唯一入口，框架侧用。
+- `Pipeline.RunStepToCompletion(StepBase)`：局部重算这类"必须一次跑完"的场合，直接把迭代器跑到 `MoveNext` 返回 `false`。
+- `Pipeline.DisposeStepIterator()`：步骤跑完、`AbortRun()`、`ResetRoundState()`、`Pipeline.Dispose()` 四处调用，保证迭代器里的 `finally` 都跑到。
+
+### Removed
+
+- **`StepBase.RunInternal()`**（由 `BeginRun()` 取代）。
+- **`StepBase.OnSuspendAborted()`**：迭代器超预算时根本没退出，游标在状态机里活着，没有"半成品要复位"这回事，钩子失去意义。
+- 0.6.0 的用法（把 `_row` / `_stage` / `_pending` 这类游标提升成成员字段 + 每 N 行查 `IsOverdue` 再 `Suspend()`）**不再是推荐写法**，仍可用但没必要。
+
+### Fixed
+
+- **`RemainingMillisecondsFor()` 用 `Elapsed.TotalMilliseconds` 读一次 28 ns**，改成 `Stopwatch.GetTimestamp()` 相减后 20 ns。`RemainingMilliseconds` / `IsOverdue` 仍是实时值，语义没动。
+
+### 验证
+
+- `Runtime` 与 `Editor` 两层在 `6000.6.5f1` 的 Managed dll 上 **0 错误 0 警告**。
+- net8.0 控制台用例重写为 10 节 35 项断言（迭代器基本形态、预算内多次 yield、跨片续跑、手工 Suspend 与 yield 混用、`Emit` 后继续 yield、`AbortRun` 中途 Dispose、异常先 Dispose 再上抛、局部重算一次跑完、无限预算下手工 Suspend 被拒、迭代器对象回收），全部通过。
+- 分片一致性用例 6 项通过：63 片、25 万顶点逐位比对一致，Y 范围 `[-70.6179, 71.0654]`。
+- 性能实测（25 万顶点 / 63 个 yield）：整步 field 版 `0.1707 ms` vs iterator 版 `0.1701 ms`，差 -0.4%；单次 `MoveNext` 11.8 ns；一个迭代器对象 40 B，一轮 4 步 × 49 块约 7.7 KB。判据：一个 yield ≈ 一次 L3 未命中，一帧 16.7 ms 的 0.0002%。
+- 地形侧 `ApplyTerrainMeshStep` 从手写游标迁移成 iterator，代码 90 行 → 35 行。
+## [0.6.0] - 2026-12-08
+
+把跨帧切点从「步骤之间」下沉到「步骤之中」。
+
+### Added
+
+- **步骤内挂起 `StepBase.Suspend(reason)`**：步骤在 `Run` 的循环里自查 `IsOverdue`，超时就让出执行权。游标**不推进**，本轮不结束（`IsMidRound` 仍为 `true`），下一次 slice 从同一步重新进 `Run`，进度由步骤自己存在字段里。同步、无协程、无异步。
+- **`StepBase.RemainingMilliseconds` / `IsOverdue`**：本次进入还能用多久。**每次读都是实时值**（走 `Pipeline.RemainingMillisecondsFor()` 查切片时钟），不是进入时的快照——循环里反复读才会感觉到预算被耗尽。无限预算时为 `+∞`，`IsOverdue` 恒 `false`。
+- **`StepBase.OnSuspendAborted()`**：`AbortRun()` 时对挂起中的步骤调用，让它把游标、半成品清回起始态。不实现的话下一轮会以为前半段已经做完。
+- **`StepBase.SuspendCount`**：本轮在这步挂起累计次数，新一轮归零。挂起频繁说明单片预算相对这一步太小。
+- **`Pipeline.SuspendedStep` / `SuspendedReason` / `SuspendWasRejected`**：挂在哪一步、为什么挂、以及是否有步骤请求挂起但当前不支持（同步运行或无限预算）。
+- `StepFlow.Suspend`。与 `SkipRound` / `Stop` 不同，它不结束本轮，也不参与 `RequestFlow` 的"只认第一个"合并——挂起标记是独立字段，因为语义上它根本不是一次流程请求。
+
+### Changed
+
+- **`RunOneStep` 返回是否挂起**，挂起时不执行 `_cursorStep++` / `StepsDoneThisRound++`，`Pump` 直接返回 `suspended`。
+- **重入口不再重新注入槽**：第二次进入同一步时会跳过 `InjectAll()`。槽引用还在步骤字段上，重读一遍没有新信息，只会掩盖"你该用自己的游标"这件事。
+- `Pipeline.Pump` 改用 `_sliceSw` 记录切片时钟（原先是一个局部 `Stopwatch`），步骤与阶段级预算是同一个时间基准。
+
+### Fixed
+
+- **`Emit` 在 `Suspend` 之后会抛 `FlowException`**：挂起意味着"还没做完"，此时交出去的值下游会当成本轮结果，等于放行半成品。
+- `RunSlice(0)` / `Run()` / `RunAll()` 这些无限预算入口下，`Suspend` 不再产生"下一次"，请求被忽略并置 `SuspendWasRejected`，而不是让游标卡在原地。
+
+### 验证
+
+内核零引擎依赖，另建 net8.0 控制台用例跑了 17 项断言（分片推进、中途 `AbortRun` 复位、同步运行拒绝挂起、挂起后 `Emit` 抛错、预算 0 视为同步），全部通过。实测：200 次 × 0.2 ms 的活、预算 2 ms，21 片跑完，`SuspendCount = 20`，`RunCount` 只 +1，成品只 `Emit` 一次。
+
 ## [0.5.1] - 2026-12-08
 
 ### Fixed

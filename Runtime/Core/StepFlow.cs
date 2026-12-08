@@ -19,6 +19,13 @@ namespace FlowKit
         /// 本轮到此为止，并且连续运行转入挂起状态，等 RequestUpdate() 再继续。
         /// </summary>
         Stop = 2,
+
+        /// <summary>
+        /// 让出执行权，但**本轮没结束**：游标留在本步骤，下一次 slice 从同一步、重新进 Run 继续。
+        /// 步骤自己保存进度（游标、缓冲下标之类），框架不代管。
+        /// 只在有预算的切片执行里有效（RunSlice）；同步 Run / RunAll 下请求会被忽略。
+        /// </summary>
+        Suspend = 3,
     }
 
     /// <summary>一次「按预算推进」的结果。</summary>

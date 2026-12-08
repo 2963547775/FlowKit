@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 
 namespace FlowKit
@@ -27,8 +28,37 @@ namespace FlowKit
 
         public Pipeline Owner => _owner;
 
-        /// <summary>上一次 Run 花了多少毫秒。报告与 Inspector 用。</summary>
+        /// <summary>上一次 Run 花了多少毫秒。报告与 Inspector 用。
+        /// 跨片时它是"最后一片"的耗时，整步累计看 <see cref="TotalMillisecondsThisRound"/>。</summary>
         public double LastMilliseconds { get; internal set; }
+
+        /// <summary>
+        /// 本次进入 Run 还剩多少毫秒。**每次读都是实时值**，不是进入时的快照——
+        /// 循环里反复读才能感觉到时间在流走。无限预算（同步运行）时是 +∞。
+        /// </summary>
+        public double RemainingMilliseconds =>
+            _owner != null ? _owner.RemainingMillisecondsFor() : double.PositiveInfinity;
+
+        /// <summary>本次进入的预算是否已经用完。步骤据此决定要不要 Suspend。</summary>
+        public bool IsOverdue => RemainingMilliseconds <= 0d;
+
+        /// <summary>本轮在这步挂起累计了几次。挂起频繁说明单片预算相对这一步太小。</summary>
+        public int SuspendCount { get; internal set; }
+
+        /// <summary>
+        /// 本轮进入 Run 了几次。1 = 没被切开；大于 1 说明这步跨了片，
+        /// 每一片都从上一次的 yield 后面接着跑。
+        /// </summary>
+        public int RunCountThisRound { get; internal set; }
+
+        /// <summary>
+        /// 本轮在这步上累计花了多少毫秒（所有片相加）。
+        /// 跨片的步骤看这个，别用 <see cref="LastMilliseconds"/>——那里只是最后一片。
+        /// </summary>
+        public double TotalMillisecondsThisRound { get; internal set; }
+
+        private bool _suspendRequested;
+        private bool _suspendRejected;
 
         /// <summary>这个步骤声明要读的槽（按声明顺序）。外部想展示依赖关系时用。</summary>
         public IReadOnlyList<SlotBase> Reads => ConsumesList;
@@ -137,6 +167,12 @@ namespace FlowKit
             if (_producedSet == null || !_producedSet.Contains(slot))
                 throw new UndeclaredEmitException(Name, slot);
 
+            // 挂起意味着"我还没做完"。此时交出去的值下游会当成本轮结果，等于半成品。
+            // 这条只能拦下最直接的那种错，真正要靠作者把 Emit 放在完成路径上。
+            if (_suspendRequested)
+                throw new FlowException(
+                    $"{Name}：Suspend 之后不允许 Emit。把 Emit 挪到真正完成的那一次再执行。");
+
             _owner.WriteSlot(slot, value);
         }
 
@@ -170,13 +206,50 @@ namespace FlowKit
             _owner?.RequestFlow(StepFlow.Stop, reason, this);
         }
 
+        /// <summary>
+        /// 让出执行权，但本轮继续留着：游标停在步，下次 slice 从这一步重新进 Run，
+        /// 你上次存下的进度就是它的起点。典型用法是循环里查 <see cref="IsOverdue"/> 然后调它。
+        ///
+        /// 三条规则：
+        /// 1. 调完必须立刻 return——它不会中断当前方法，后面的代码照跑。
+        /// 2. 挂起之后不允许 Emit（框架会抛）。进度存在字段里，成品等做完再交。
+        /// 3. 同步运行（Run / RunAll）里没有"下一次"，请求会被忽略并置 SuspendWasRejected。
+        /// </summary>
+        protected void Suspend(string reason = null)
+        {
+            if (_suspendRequested || _suspendRejected) return;
+
+            if (_owner == null || !_owner.TryRequestSuspend(reason, this))
+            {
+                _suspendRejected = true;
+                return;
+            }
+
+            _suspendRequested = true;
+        }
+
+        /// <summary>
+        /// 本轮被 AbortRun 放弃时调用。步骤要把自己存的游标、半成品清回起始态，
+        /// 否则下一轮醒来会以为前半段已经做完，直接跳过。
+        /// 默认空实现：没有游标的步骤不用管。
+        /// </summary>
+        protected virtual void OnSuspendAborted() { }
+
         // ===================== 生命周期 =====================
 
         /// <summary>装配一次。适合建长生命周期资源。</summary>
         protected virtual void Setup() { }
 
-        /// <summary>每次运行都调用。这里不应该建资源。</summary>
-        protected abstract void Run();
+        /// <summary>
+        /// 每次运行都调用。这里不应该建资源。
+        ///
+        /// 返回迭代器（用 <c>yield return null</c> 标注可切点）。框架负责 <c>MoveNext</c>：
+        /// 切片预算用完时停在 yield 处，下一次切片从同一步接着 <c>MoveNext</c>，
+        /// 不重跑方法开头、不重新注入槽。跨过 yield 的局部变量由编译器保存，不用手写游标。
+        ///
+        /// 不打算切片的步骤，末尾写一句 <c>yield break;</c> 即可，其余与普通方法无区别。
+        /// </summary>
+        protected abstract IEnumerator Run();
 
         /// <summary>销毁一次。资源在这里释放。</summary>
         protected virtual void Teardown() { }
@@ -186,9 +259,25 @@ namespace FlowKit
             for (int i = 0; i < Injectors.Count; i++) Injectors[i]();
         }
 
+        /// <summary>每次进入 Run 之前由 Pipeline 重置挂起相关的状态。</summary>
+        internal void PrepareEntry()
+        {
+            _suspendRequested = false;
+            _suspendRejected = false;
+        }
+
+        /// <summary>本次进入是否请求了挂起。读完由 Pipeline 清游标状态。</summary>
+        internal bool TookSuspend => _suspendRequested;
+
+        /// <summary>本次进入是否请求过挂起但被拒（同步运行）。</summary>
+        internal bool SuspendRejected => _suspendRejected;
+
+        internal void NotifySuspendAborted() => OnSuspendAborted();
+
         internal void SetupInternal() => Setup();
 
-        internal void RunInternal() => Run();
+        /// <summary>开启一次运行，把迭代器交给 Pipeline 驱动。</summary>
+        internal IEnumerator BeginRun() => Run();
 
         internal void TeardownInternal() => Teardown();
     }

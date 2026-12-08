@@ -18,6 +18,14 @@ namespace FlowKit.Editor
     {
         private static readonly GUIContent StatusLabel = new GUIContent("状态");
         private static readonly GUIContent StepsLabel = new GUIContent("步骤数");
+        private static readonly GUIContent TimingLabel = new GUIContent("时序", "本帧花了多少、切成几片、跨没跨帧。数字全是只读观测。");
+
+        // 条与配色。深色/浅色皮肤都能看清，不做皮肤分支。
+        private static readonly Color TrackColor = new Color(0f, 0f, 0f, 0.18f);
+        private static readonly Color NormalColor = new Color(0.25f, 0.55f, 0.90f);
+        private static readonly Color WarnColor = new Color(0.95f, 0.72f, 0.20f);
+        private static readonly Color OverColor = new Color(0.86f, 0.28f, 0.22f);
+        private static readonly Color DisabledColor = new Color(0.45f, 0.45f, 0.45f);
         private static readonly GUIContent StageLabel = new GUIContent("阶段数");
 
         private static Type[] _stepTypes;
@@ -363,12 +371,12 @@ namespace FlowKit.Editor
                 !host.IsContinuousActive ? "未启动" :
                 host.IsPaused ? "已挂起（等 RequestUpdate）" : "运行中");
 
-            if (p.IsMidRound)
-            {
-                var next = p.NextStep;
+            // 挂在哪、跨没跨帧由下面的「时序」块回答，这里不再重复。
+
+            if (p.SuspendWasRejected)
                 EditorGUILayout.HelpBox(
-                    "本轮跨帧挂起中，下一步：" + (next != null ? next.Name : "（收尾）"), MessageType.None);
-            }
+                    "有步骤请求 Suspend 但被忽略：当前是同步运行或无限预算，没有\"下一次\"可去。",
+                    MessageType.Warning);
 
             if (p.LastRoundSkipped)
                 EditorGUILayout.LabelField("上一轮", "被步骤请求提前结束：" + p.LastFlow);
@@ -415,12 +423,70 @@ namespace FlowKit.Editor
                 return;
             }
 
+            DrawTiming(host, p);
             DrawSummary(p);
             EditorGUILayout.Space(4);
             DrawStages(p);
             DrawFooter(p, host);
 
             if (host.IsContinuousActive || (Application.isPlaying && p.IsRunning)) AutoRepaint();
+        }
+
+        private static void DrawTiming(PipelineHost host, Pipeline p)
+        {
+            EditorGUILayout.Space(4);
+            EditorGUILayout.LabelField(TimingLabel, EditorStyles.boldLabel);
+
+            double budget = host.LastTickBudgetMilliseconds;
+            double used = host.LastTickMilliseconds;
+            int slices = host.LastTickSlices;
+
+            // 跨帧是谁：停在步骤内部，还是停在步骤之间。
+            string who = null;
+            if (p.SuspendedStep != null)
+                who = p.SuspendedStep.Name + " 第 " + Mathf.Max(1, p.SuspendedStep.RunCountThisRound) + " 片";
+            else if (p.IsMidRound && p.NextStep != null)
+                who = p.NextStep.Name + "（步骤之间）";
+
+            bool sliced = slices > 1 || p.IsMidRound;
+            string verdict = sliced
+                ? "跨帧：是" + (string.IsNullOrEmpty(who) ? "" : "（" + who + "）")
+                : "跨帧：否";
+
+            string text = budget > 0
+                ? $"本帧 {used:F2} / {budget:F1} ms　{Mathf.Max(slices, 1)} 片　{verdict}"
+                : $"本帧 {used:F2} ms（不限预算）　{Mathf.Max(slices, 1)} 片　{verdict}";
+
+            // 超预算 = 有个不可切的块把这一帧拖长了，这是唯一需要报警的情况。
+            var type = (budget > 0 && used > budget) ? MessageType.Warning : MessageType.None;
+            EditorGUILayout.HelpBox(text, type);
+
+            float ratio = budget > 0 ? (float)(used / budget) : (used > 0 ? 1f : 0f);
+            Color fill = budget <= 0 ? DisabledColor
+                : ratio > 0.98f ? OverColor
+                : ratio > 0.85f ? WarnColor
+                : NormalColor;
+
+            Rect rect = GUILayoutUtility.GetRect(1f, 16f, GUILayout.ExpandWidth(true));
+            rect.xMin += 2f; rect.xMax -= 2f; rect.yMin += 2f; rect.yMax -= 2f;
+            DrawBar(rect, ratio, fill);
+
+            string detail =
+                $"预算 {(budget > 0 ? budget.ToString("F1") + " ms" : "不限")} · 上一片 {p.LastSliceMilliseconds:F2} ms · 本轮 {p.SlicesThisRound} 片 · 本帧 {host.LastTickRounds} 轮 / {host.LastTickSteps} 步";
+            EditorGUILayout.LabelField(detail, EditorStyles.miniLabel);
+
+            if (p.SuspendedStep != null && !string.IsNullOrEmpty(p.SuspendedReason)
+                && p.SuspendedReason != p.SuspendedStep.Name)
+                EditorGUILayout.LabelField("挂起原因：" + p.SuspendedReason, EditorStyles.miniLabel);
+        }
+
+        /// <summary>一条横杠。ratio 超出 1 时画满，不溢出。</summary>
+        private static void DrawBar(Rect rect, float ratio, Color fill)
+        {
+            EditorGUI.DrawRect(rect, TrackColor);
+
+            float w = Mathf.Clamp01(ratio) * rect.width;
+            if (w > 0f) EditorGUI.DrawRect(new Rect(rect.x, rect.y, w, rect.height), fill);
         }
 
         private static void DrawSummary(Pipeline p)
@@ -442,6 +508,10 @@ namespace FlowKit.Editor
         {
             var stages = p.Stages;
 
+            // 每步耗时占本轮总耗时的比例，用来画条。分母只算本轮真跑过的步。
+            double totalMs = 0d;
+            for (int s = 0; s < p.Steps.Count; s++) totalMs += p.Steps[s].TotalMillisecondsThisRound;
+
             for (int s = 0; s < stages.Count; s++)
             {
                 bool current = p.IsRunning && p.CurrentStage == s;
@@ -453,18 +523,36 @@ namespace FlowKit.Editor
                 var steps = stages[s];
                 EditorGUI.indentLevel++;
                 for (int i = 0; i < steps.Count; i++)
-                    DrawStep(steps[i]);
+                    DrawStep(steps[i], p, totalMs);
                 EditorGUI.indentLevel--;
             }
         }
 
-        private static void DrawStep(StepBase step)
+        private static void DrawStep(StepBase step, Pipeline p, double totalMs)
         {
+            bool suspended = ReferenceEquals(p.SuspendedStep, step);
+            int entries = step.RunCountThisRound;
+
             using (new EditorGUILayout.HorizontalScope())
             {
-                EditorGUILayout.LabelField(step.Name, GUILayout.Width(160));
-                GUILayout.Label(step.LastMilliseconds.ToString("F3") + " ms", EditorStyles.miniLabel, GUILayout.Width(84));
-                GUILayout.Label(DescribeSlots(step), EditorStyles.miniLabel);
+                float ratio = totalMs > 0d ? (float)(step.TotalMillisecondsThisRound / totalMs) : 0f;
+                Rect barRect = GUILayoutUtility.GetRect(52f, 12f, GUILayout.Width(52f), GUILayout.Height(12f));
+                barRect.y += (EditorGUIUtility.singleLineHeight - barRect.height) * 0.5f;
+                DrawBar(barRect, ratio, entries > 1 ? WarnColor : NormalColor);
+
+                string name = (suspended ? "█ " : "") + step.Name;
+                EditorGUILayout.LabelField(name, suspended ? EditorStyles.boldLabel : EditorStyles.label,
+                    GUILayout.Width(150));
+
+                GUILayout.Label(step.TotalMillisecondsThisRound.ToString("F2") + " ms",
+                    EditorStyles.miniLabel, GUILayout.Width(62));
+
+                string sliceText = entries <= 0 ? "—" : "×" + entries + (entries > 1 ? "片 ⟳" : "片");
+                GUILayout.Label(sliceText, EditorStyles.miniLabel, GUILayout.Width(58));
+
+                string slots = DescribeSlots(step);
+                if (suspended) slots += "   ← 挂起中（第 " + Mathf.Max(1, step.SuspendCount) + " 次）";
+                GUILayout.Label(slots, EditorStyles.miniLabel);
             }
         }
 

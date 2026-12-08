@@ -259,7 +259,23 @@ namespace FlowKit.Unity
         /// <summary>同步读回前 count 个元素，返回新数组。</summary>
         public T[] Read<T>(string name, int count) where T : struct
         {
+            var result = new T[count];
+            Read(name, result, count);
+            return result;
+        }
+
+        /// <summary>
+        /// 同步读回前 count 个元素，写进调用方给的数组。
+        ///
+        /// 这是"缓冲复用"的入口：缓冲区留在 GPU 上不动，CPU 侧的目标数组也不重新分配。
+        /// 按块反复调用的场景（池里淘汰下来的句柄被改造成另一块）靠它避免每轮 new 一个大数组——
+        /// 502² 的 float 是 1 MB，直接进大对象堆，攒几下就是一次 Gen2 GC。
+        /// </summary>
+        public void Read<T>(string name, T[] destination, int count) where T : struct
+        {
             ThrowIfDisposed();
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+
             var entry = Require(name);
             if (count < 0 || count > entry.Capacity)
                 throw new ArgumentOutOfRangeException(
@@ -267,15 +283,17 @@ namespace FlowKit.Unity
                     $"要读 {count} 个元素，但缓冲区「{name}」只有 {entry.Capacity} 个。" +
                     $"派发前先用 EnsureCapacityAll({count}) 把所有缓冲区备足。");
 
+            if (destination.Length < count)
+                throw new ArgumentException(
+                    $"目标数组只有 {destination.Length} 个元素，装不下 {count} 个。", nameof(destination));
+
             int stride = Marshal.SizeOf<T>();
             if (stride != entry.Stride)
                 throw new FlowException(
                     $"{Prefix}缓冲区「{name}」的元素字节数是 {entry.Stride}，但读回的是 {stride}。检查泛型参数。");
 
-            var result = new T[count];
             if (count > 0)
-                entry.Buffer.GetData(result, 0, 0, count);
-            return result;
+                entry.Buffer.GetData(destination, 0, 0, count);
         }
 
         // ===================== 释放 =====================

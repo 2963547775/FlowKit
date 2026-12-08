@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
@@ -46,6 +47,35 @@ namespace FlowKit
         /// <summary>当前阶段内下一个要跑的步骤下标。挂起时就是"接下来从这一步继续"。</summary>
         private int _cursorStep;
 
+        /// <summary>上一片停在哪个步骤身上（请求了 Suspend 或预算用完的那一步）。null = 不在步骤中途。</summary>
+        private StepBase _suspendedStep;
+
+        /// <summary>
+        /// 半途那一步的迭代器。只在这一步跑完 / 被放弃 / 本轮重置时释放。
+        /// 同一时刻只有一个步骤在半途（游标是单值），所以一个字段够。
+        /// </summary>
+        private IEnumerator _stepIterator;
+
+        /// <summary>同一份预算，换成 Stopwatch 的 tick，驱动循环里用整数比较（比 TimeSpan 便宜 8 ns）。</summary>
+        private long _sliceBudgetTicks;
+
+        /// <summary>本片开始的 tick 时间戳。</summary>
+        private long _sliceStartTicks;
+
+        /// <summary>本片的预算（毫秒），0 = 不限。与 _sliceBudgetTicks 同源，给 Inspector 显示。</summary>
+        private double _sliceBudgetMs;
+
+        /// <summary>上一片实际用了多少毫秒。</summary>
+        private double _lastSliceMs;
+
+        /// <summary>tick → 毫秒的换算系数，避免每次检查都做除法以外的工作。</summary>
+        private static readonly double TicksPerMillisecond = Stopwatch.Frequency / 1000.0;
+
+        /// <summary>本次进入的步骤是否请求了挂起。与 _flowRequest 分开：挂起不是"结束本轮"。</summary>
+        private bool _suspendRequested;
+
+        private string _suspendReason;
+
         /// <summary>本轮收到的流程请求，由步骤在 Run 里发起。一轮内以第一个为准。</summary>
         private StepFlow _flowRequest;
 
@@ -77,6 +107,22 @@ namespace FlowKit
         /// <summary>本轮已跑完几个阶段（跨帧累加，BeginRun 归零）。</summary>
         public int StagesDoneThisRound { get; private set; }
 
+        /// <summary>
+        /// 本轮被切成了几片（BeginRun 归零，每次 Pump +1）。
+        /// 1 = 一口气跑完，没跨帧；大于 1 说明本轮跨了帧。
+        /// </summary>
+        public int SlicesThisRound { get; private set; }
+
+        /// <summary>本片的时间预算（毫秒）。0 表示不限预算（同步跑）。</summary>
+        public double SliceBudgetMilliseconds => _sliceBudgetMs;
+
+        /// <summary>上一片实际用了多少毫秒（含步骤之间的空转，不含本片之外的时间）。</summary>
+        public double LastSliceMilliseconds => _lastSliceMs;
+
+        /// <summary>当前片已经过去多少毫秒。不限预算时也照常累计，给进度条用。</summary>
+        public double SliceElapsedMilliseconds =>
+            _sliceStartTicks == 0L ? 0d : (Stopwatch.GetTimestamp() - _sliceStartTicks) / TicksPerMillisecond;
+
         /// <summary>本轮已被步骤请求提前结束（跳过或挂起）。</summary>
         public bool LastRoundSkipped => _roundSkipped;
 
@@ -91,6 +137,18 @@ namespace FlowKit
 
         /// <summary>本轮是否正在进行（可能在等下一帧续跑）。</summary>
         public bool IsMidRound => _running;
+
+        /// <summary>
+        /// 当前挂在哪个步骤身上（该步骤在 Run 里请求了 Suspend，本轮还没跑完）。
+        /// 不在步骤中途时为 null。
+        /// </summary>
+        public StepBase SuspendedStep => _suspendedStep;
+
+        /// <summary>这次挂起的原因（步骤传给 Suspend 的字符串，没传就是步骤名）。</summary>
+        public string SuspendedReason { get; private set; }
+
+        /// <summary>有步骤请求过挂起，但当时是同步运行（无限预算），请求被忽略。</summary>
+        public bool SuspendWasRejected { get; private set; }
 
         /// <summary>接下来要跑的步骤；本轮已结束时为 null。挂起时给 Inspector 显示"停在哪"。</summary>
         public StepBase NextStep
@@ -261,6 +319,16 @@ namespace FlowKit
         {
             _cursor = 0;
             _cursorStep = 0;
+            _suspendedStep = null;
+            DisposeStepIterator();
+            SuspendedReason = null;
+            _suspendRequested = false;
+            _suspendReason = null;
+            _sliceBudgetTicks = 0L;
+            _sliceStartTicks = 0L;
+            _sliceBudgetMs = 0d;
+            _lastSliceMs = 0d;
+            SuspendWasRejected = false;
             _flowRequest = StepFlow.Continue;
             _flowReason = null;
             _flowUsed = StepFlow.Continue;
@@ -270,6 +338,15 @@ namespace FlowKit
             _stopRequested = false;
             StepsDoneThisRound = 0;
             StagesDoneThisRound = 0;
+            SlicesThisRound = 0;
+
+            // 挂起次数、进入次数、累计耗时都是"本轮"的统计口径，新的一轮从 0 开始。
+            for (int i = 0; i < _steps.Count; i++)
+            {
+                _steps[i].SuspendCount = 0;
+                _steps[i].RunCountThisRound = 0;
+                _steps[i].TotalMillisecondsThisRound = 0d;
+            }
         }
 
         /// <summary>
@@ -293,10 +370,12 @@ namespace FlowKit
         /// 按时间预算往下跑。每跑完一个步骤检查一次累计耗时，超了就停下把游标留在原处，
         /// 下次调用从同一个步骤继续，直到本轮跑完。
         ///
-        /// 预算的粒度是步骤：已经开始的步骤一定跑完，所以单步耗时超过预算时
-        /// 它仍然会独占一次调用——跨帧只能切到步骤之间，切不进步骤内部。
+        /// 预算的粒度默认是步骤：已经开始的步骤一定跑完。步骤若在 Run 里自查
+        /// <see cref="StepBase.IsOverdue"/> 并调用 <see cref="StepBase.Suspend"/>，
+        /// 切点就能下沉到步骤内部——游标留在这一步，下次从同一步重新进 Run，
+        /// 进度由步骤自己保存。
         ///
-        /// budgetMs &lt;= 0 表示不限预算，本轮跑完为止。
+        /// budgetMs &lt;= 0 表示不限预算，本轮跑完为止（此时步骤拿到的剩余时间是 +∞，挂起请求会被忽略）。
         /// </summary>
         public SliceResult RunSlice(double budgetMs)
         {
@@ -338,12 +417,35 @@ namespace FlowKit
         /// <summary>
         /// 执行器。maxStages &lt;= 0 表示不限阶段数；budgetMs &lt;= 0 表示不限预算。
         /// 返回本轮是否真的结束了。
+        ///
+        /// 这一层只管计时与片数统计，调度逻辑在 <see cref="PumpCore"/>。
         /// </summary>
         private bool Pump(double budgetMs, int maxStages, out bool suspended)
         {
+            bool timed = budgetMs > 0;
+            _sliceBudgetMs = timed ? budgetMs : 0d;
+            _sliceBudgetTicks = timed ? (long)(budgetMs * TicksPerMillisecond) : 0L;
+            _sliceStartTicks = Stopwatch.GetTimestamp();
+            SlicesThisRound++;
+
+            try
+            {
+                return PumpCore(maxStages, out suspended);
+            }
+            finally
+            {
+                // 抛异常时也要留数：Inspector 靠它看出"这一片炸了"。
+                _lastSliceMs = (Stopwatch.GetTimestamp() - _sliceStartTicks) / TicksPerMillisecond;
+            }
+        }
+
+        /// <summary>真正的推进循环。时间基准由 <see cref="Pump"/> 设好。</summary>
+        private bool PumpCore(int maxStages, out bool suspended)
+        {
             suspended = false;
 
-            var sw = budgetMs > 0 ? Stopwatch.StartNew() : null;
+            bool timed = _sliceBudgetTicks > 0L;
+
             int stepsThisPump = 0;
             int stagesThisPump = 0;
 
@@ -372,13 +474,21 @@ namespace FlowKit
                 }
 
                 // 预算用尽：至少跑完第一个步骤，避免预算过小导致原地不动
-                if (sw != null && stepsThisPump > 0 && sw.Elapsed.TotalMilliseconds >= budgetMs)
+                if (timed && stepsThisPump > 0 && ElapsedSliceTicks() >= _sliceBudgetTicks)
                 {
                     suspended = true;
                     return false;
                 }
 
-                RunOneStep(stage[_cursorStep]);
+                // 每片的第一步一定放行（stepsThisPump == 0 时跳过上面那次判断），
+                // 所以"预算再小也不会原地不动"这条老保证仍然成立。
+                if (RunOneStep(stage[_cursorStep]))
+                {
+                    // 步骤让出了执行权：游标不动，本轮继续留着，等下一次 slice。
+                    suspended = true;
+                    return false;
+                }
+
                 stepsThisPump++;
 
                 if (_flowRequest != StepFlow.Continue) ApplyFlowRequest();
@@ -393,20 +503,62 @@ namespace FlowKit
             return false;
         }
 
-        private void RunOneStep(StepBase step)
+        /// <summary>本片已经过去多少 tick。无限预算时返回 0。</summary>
+        private long ElapsedSliceTicks() =>
+            _sliceBudgetTicks <= 0L ? 0L : Stopwatch.GetTimestamp() - _sliceStartTicks;
+
+        /// <summary>
+        /// 跑一个步骤。返回 true 表示停在它中途——本轮没结束，游标留在原地，
+        /// 下一次 slice 从同一个迭代器接着 MoveNext。
+        ///
+        /// 重入口不重新注入槽、也不重新调 Run：槽引用还在步骤字段上，重读一遍没有新信息；
+        /// 迭代器停在上次的 yield 处，重调 Run 等于从头来。
+        /// </summary>
+        private bool RunOneStep(StepBase step)
         {
-            step.InjectAll();
+            bool resuming = ReferenceEquals(step, _suspendedStep);
+
+            if (!resuming)
+            {
+                DisposeStepIterator();
+                step.InjectAll();
+
+                _stepIterator = step.BeginRun();
+                if (_stepIterator == null)
+                    throw new FlowException(
+                        $"{step.Name}：Run 返回了 null。迭代器方法至少要有一句 yield break。");
+            }
+
+            // 挂起标记按"每次进入"重置；跨片残留会让下一次正常跑完的步骤被误判成挂起。
+            _suspendRequested = false;
+            _suspendReason = null;
+
+            step.PrepareEntry();
 
             StepStarted?.Invoke(step);
             _sw.Restart();
+            step.RunCountThisRound++;
+
+            bool suspendedByBudget = false;
             try
             {
-                step.RunInternal();
+                while (_stepIterator.MoveNext())
+                {
+                    // 手工 Suspend 之后：停在这里，等价于"作者说这次就到这"。
+                    if (step.TookSuspend) break;
+
+                    if (_sliceBudgetTicks <= 0L) continue;                 // 无限预算，一口气跑完
+                    if (ElapsedSliceTicks() < _sliceBudgetTicks) continue;
+
+                    suspendedByBudget = true;
+                    break;
+                }
             }
             catch (Exception e)
             {
                 // 记下失败原因并终止本轮。否则游标会卡在半路，
                 // 外部只看到"进行中"，分不清是没跑完还是跑炸了。
+                DisposeStepIterator();
                 _runError = e;
                 _running = false;
                 throw;
@@ -415,11 +567,56 @@ namespace FlowKit
             {
                 _sw.Stop();
                 step.LastMilliseconds = _sw.Elapsed.TotalMilliseconds;
+                step.TotalMillisecondsThisRound += step.LastMilliseconds;
                 StepFinished?.Invoke(step);
             }
 
+            if (step.SuspendRejected) SuspendWasRejected = true;
+
+            if (step.TookSuspend || suspendedByBudget)
+            {
+                _suspendedStep = step;
+                SuspendedReason = _suspendReason
+                                  ?? (suspendedByBudget ? "切片预算用完" : step.Name);
+                step.SuspendCount++;
+                return true;
+            }
+
+            DisposeStepIterator();
+            _suspendedStep = null;
+            SuspendedReason = null;
             _cursorStep++;
             StepsDoneThisRound++;
+            return false;
+        }
+
+        /// <summary>
+        /// 释放半途步骤的迭代器。四处调用：跑完、AbortRun、收尾/重置、Teardown。
+        /// 漏掉的后果是迭代器里的 finally 不跑（不崩溃，只是资源晚放），所以用例盯着这一条。
+        /// </summary>
+        private void DisposeStepIterator()
+        {
+            if (_stepIterator == null) return;
+
+            (_stepIterator as IDisposable)?.Dispose();
+            _stepIterator = null;
+        }
+
+        /// <summary>不限预算地把一个步骤跑到底，给局部重算用。</summary>
+        private void RunStepToCompletion(StepBase step)
+        {
+            var iterator = step.BeginRun();
+            if (iterator == null)
+                throw new FlowException($"{step.Name}：Run 返回了 null。迭代器方法至少要有一句 yield break。");
+
+            try
+            {
+                while (iterator.MoveNext()) { }
+            }
+            finally
+            {
+                (iterator as IDisposable)?.Dispose();
+            }
         }
 
         /// <summary>
@@ -511,12 +708,54 @@ namespace FlowKit
             _flowReason = string.IsNullOrEmpty(reason) ? (by != null ? by.Name : null) : reason;
         }
 
+        /// <summary>
+        /// 当前正在跑的步骤还剩多少毫秒。StepBase.RemainingMilliseconds 每次读都走这里，
+        /// 所以它是**实时值**：步骤在循环里反复读，能感觉到预算被耗尽。
+        /// 无限预算时返回 +∞。
+        /// </summary>
+        internal double RemainingMillisecondsFor()
+        {
+            if (_sliceBudgetTicks <= 0L) return double.PositiveInfinity;
+
+            long left = _sliceBudgetTicks - (Stopwatch.GetTimestamp() - _sliceStartTicks);
+            return left > 0L ? left / TicksPerMillisecond : 0d;
+        }
+
+        /// <summary>
+        /// 步骤请求挂起。返回 false 表示当前不支持挂起：同步运行、无限预算、
+        /// 或者本轮已经因为别的原因要结束了——这些情况下没有"下一次 slice"可去。
+        /// </summary>
+        internal bool TryRequestSuspend(string reason, StepBase by)
+        {
+            if (!_running) return false;
+            if (_sliceBudgetTicks <= 0L) return false;
+            if (_flowRequest != StepFlow.Continue) return false;
+            if (_endedByFlow) return false;
+            if (_suspendRequested) return false;
+
+            _suspendRequested = true;
+            _suspendReason = string.IsNullOrEmpty(reason) ? (by != null ? by.Name : null) : reason;
+            return true;
+        }
+
         /// <summary>放弃本轮，下次 BeginRun 从头开始。已写入的值会留到下一轮被覆盖。</summary>
         public Pipeline AbortRun()
         {
+            // 半途那一步：迭代器要 Dispose（让它的 finally 有机会跑），
+            // 它自己存的额外状态由 OnSuspendAborted 清。
+            StepBase suspendedStep = _suspendedStep;
+            _suspendedStep = null;
+            DisposeStepIterator();
+            suspendedStep?.NotifySuspendAborted();
+
             _running = false;
             _cursor = 0;
             _cursorStep = 0;
+            _sliceBudgetTicks = 0L;
+            _sliceStartTicks = 0L;
+            _suspendRequested = false;
+            _suspendReason = null;
+            SuspendedReason = null;
             _endedByFlow = false;
             _flowRequest = StepFlow.Continue;
             return this;
@@ -594,16 +833,27 @@ namespace FlowKit
             LastRunWasPartial = true;
             StepStarted?.Invoke(null);
 
+            // 局部重算也要有干净的统计：它不走 ResetRoundState，否则 Inspector 会显示上一轮的数。
+            SlicesThisRound = 0;
+            _lastSliceMs = 0d;
+            _sliceBudgetMs = 0d;
+            for (int i = 0; i < _steps.Count; i++)
+            {
+                _steps[i].RunCountThisRound = 0;
+                _steps[i].TotalMillisecondsThisRound = 0d;
+            }
+
             for (int i = 0; i < affected.Count; i++)
             {
                 var step = affected[i];
                 step.InjectAll();
 
                 StepStarted?.Invoke(step);
+                step.RunCountThisRound++;
                 _sw.Restart();
                 try
                 {
-                    step.RunInternal();
+                    RunStepToCompletion(step);
                 }
                 catch (Exception e)
                 {
@@ -615,6 +865,7 @@ namespace FlowKit
                 {
                     _sw.Stop();
                     step.LastMilliseconds = _sw.Elapsed.TotalMilliseconds;
+                    step.TotalMillisecondsThisRound += step.LastMilliseconds;
                     StepFinished?.Invoke(step);
                 }
             }
@@ -730,7 +981,9 @@ namespace FlowKit
                     for (int k = 0; k < step.ProducesList.Count; k++) writes.Add(step.ProducesList[k].Name);
 
                     var stepMark = _running && s == _cursor && i == _cursorStep ? "→" : " ";
-                    sb.AppendLine($"    {stepMark} {step.Name,-28} {step.LastMilliseconds,8:F3} ms  " +
+                    // 累计耗时 + 片数：跨片的步骤光看单片会低估。片数 0 表示本轮没跑。
+                    string slices = step.RunCountThisRound > 1 ? $" ×{step.RunCountThisRound}片" : "";
+                    sb.AppendLine($"    {stepMark} {step.Name,-28} {step.TotalMillisecondsThisRound,8:F3} ms{slices,-6}  " +
                                   $"读[{string.Join(",", reads)}] 写[{string.Join(",", writes)}]");
                 }
             }
@@ -749,6 +1002,7 @@ namespace FlowKit
             if (!_setupDone)
             {
                 // 半装配状态：没有 Teardown 可跑，只解绑
+                DisposeStepIterator();
                 for (int i = 0; i < _steps.Count; i++) _steps[i]._owner = null;
                 _values.Clear();
                 _writtenThisRun.Clear();

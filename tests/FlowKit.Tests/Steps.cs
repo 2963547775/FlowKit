@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections;
 
 namespace FlowKit.Tests
 {
@@ -30,11 +31,12 @@ namespace FlowKit.Tests
 
         protected override void Setup() => SetupCount++;
 
-        protected override void Run()
+        protected override IEnumerator Run()
         {
             RunCount++;
             Emit(Slots.Numbers, new List<int> { 1 + _offset, 2 + _offset, 3 + _offset });
-        }
+            yield break;
+            }
 
         protected override void Teardown() => TeardownCount++;
     }
@@ -50,13 +52,14 @@ namespace FlowKit.Tests
             Produce(Slots.Doubled);
         }
 
-        protected override void Run()
+        protected override IEnumerator Run()
         {
             RunCount++;
             var outList = new List<int>(_in.Count);
             for (int i = 0; i < _in.Count; i++) outList.Add(_in[i] * 2);
             Emit(Slots.Doubled, outList);
-        }
+            yield break;
+            }
     }
 
     internal sealed class Summer : StepBase
@@ -69,12 +72,13 @@ namespace FlowKit.Tests
             Produce(Slots.Total);
         }
 
-        protected override void Run()
+        protected override IEnumerator Run()
         {
             int sum = 0;
             for (int i = 0; i < _in.Count; i++) sum += _in[i];
             Emit(Slots.Total, sum);
-        }
+            yield break;
+            }
     }
 
     // ===================== 异常场景步骤 =====================
@@ -82,7 +86,7 @@ namespace FlowKit.Tests
     internal sealed class SilentSource : StepBase
     {
         protected override void Declare() => Produce(Slots.Numbers);
-        protected override void Run() { /* 故意不 Emit */ }
+        protected override IEnumerator Run() { /* 故意不 Emit */ yield break; }
     }
 
     /// <summary>只在第一轮写值，之后故意不写。用来验证上一轮的残留不会被当成本轮的值。</summary>
@@ -92,11 +96,12 @@ namespace FlowKit.Tests
 
         protected override void Declare() => Produce(Slots.Numbers);
 
-        protected override void Run()
+        protected override IEnumerator Run()
         {
             _n++;
             if (_n == 1) Emit(Slots.Numbers, new List<int> { 1, 2, 3 });
-        }
+            yield break;
+            }
     }
 
     internal sealed class NeedsNumbers : StepBase
@@ -107,31 +112,31 @@ namespace FlowKit.Tests
             Consume(Slots.Numbers, v => _in = v);
             Produce(Slots.Total);
         }
-        protected override void Run() => Emit(Slots.Total, _in.Count);
+        protected override IEnumerator Run() { Emit(Slots.Total, _in.Count); yield break; }
     }
 
     internal sealed class BadEmit : StepBase
     {
         protected override void Declare() { /* 什么都没声明 */ }
-        protected override void Run() => Emit(Slots.Numbers, new List<int> { 9 });
+        protected override IEnumerator Run() { Emit(Slots.Numbers, new List<int> { 9 }); yield break; }
     }
 
     internal sealed class OrphanConsumer : StepBase
     {
         protected override void Declare() => Consume(Slots.Text, _ => { });
-        protected override void Run() { }
+        protected override IEnumerator Run() { yield break; }
     }
 
     internal sealed class DuplicateA : StepBase
     {
         protected override void Declare() => Produce(Slots.Numbers);
-        protected override void Run() => Emit(Slots.Numbers, new List<int> { 1 });
+        protected override IEnumerator Run() { Emit(Slots.Numbers, new List<int> { 1 }); yield break; }
     }
 
     internal sealed class DuplicateB : StepBase
     {
         protected override void Declare() => Produce(Slots.Numbers);
-        protected override void Run() => Emit(Slots.Numbers, new List<int> { 2 });
+        protected override IEnumerator Run() { Emit(Slots.Numbers, new List<int> { 2 }); yield break; }
     }
 
     // 环：A 消费 B 的产出，B 消费 A 的产出
@@ -142,7 +147,7 @@ namespace FlowKit.Tests
             Consume(Slots.Text, _ => { });
             Produce(Slots.Numbers);
         }
-        protected override void Run() => Emit(Slots.Numbers, new List<int> { 1 });
+        protected override IEnumerator Run() { Emit(Slots.Numbers, new List<int> { 1 }); yield break; }
     }
 
     internal sealed class CycleB : StepBase
@@ -152,7 +157,7 @@ namespace FlowKit.Tests
             Consume(Slots.Numbers, _ => { });
             Produce(Slots.Text);
         }
-        protected override void Run() => Emit(Slots.Text, "x");
+        protected override IEnumerator Run() { Emit(Slots.Text, "x"); yield break; }
     }
 
     // ===================== 可选读 =====================
@@ -168,13 +173,13 @@ namespace FlowKit.Tests
             ConsumeOptional(Slots.Text, o => _text = o);
         }
 
-        protected override void Run() => Emit(Slots.Total, _text.HasValue ? 1 : 0);
+        protected override IEnumerator Run() { Emit(Slots.Total, _text.HasValue ? 1 : 0); yield break; }
     }
 
     internal sealed class TextSource : StepBase
     {
         protected override void Declare() => Produce(Slots.Text);
-        protected override void Run() => Emit(Slots.Text, "hi");
+        protected override IEnumerator Run() { Emit(Slots.Text, "hi"); yield break; }
     }
 
     /// <summary>只在第一轮写 Text。</summary>
@@ -184,10 +189,11 @@ namespace FlowKit.Tests
 
         protected override void Declare() => Produce(Slots.Text);
 
-        protected override void Run()
+        protected override IEnumerator Run()
         {
             _n++;
             if (_n == 1) Emit(Slots.Text, "hi");
-        }
+            yield break;
+            }
     }
 }

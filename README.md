@@ -26,7 +26,7 @@ Unity 用的多步流程编排包。你要跑一段"先算 A，再用 A 算 B"�
 Package Manager → Add package from git URL：
 
 ```
-https://github.com/2963547775/FlowKit.git#v0.5.1
+https://github.com/2963547775/FlowKit.git#v0.7.1
 ```
 
 或者把仓库拷进 `Packages/` 当 embedded package。
@@ -101,15 +101,15 @@ host.TickContinuous(Time.unscaledTimeAsDouble, 8); // 每帧调一次；Pipeline
 host.StopContinuous();
 ```
 
-时间预算是**步骤级**的，不是阶段级：
+时间预算是**步骤级**的，不过步骤内部也能加密切点：
 
 ```csharp
 p.RunSlice(8);   // 跑几步，累计超过 8ms 就停；返回 Completed / Suspended / Failed
 ```
 
-- 已经开始的那一步一定跑完——跨帧只能切在步骤之间，切不进步骤内部。
-- 超时挂起时游标留在原步骤，下一次 `RunSlice` 从同一步继续，不会重跑已经跑完的步骤。
-- 所以"一个步骤本身要 20ms"时，预算再小也拦不住这 20ms。要让单帧不爆，得把那一步本身做小，而不是调预算。
+- 步骤之间一定切得上。步骤内部想切，就在长循环里写 `yield return null`（`Run` 是迭代器，0.7.0 起）：框架在每个 yield 处查一次预算，超了就停在这儿，下一片从同一个 yield 后面接着跑。
+- 超时挂起时游标留在原步骤，下一次 `RunSlice` 从同一步继续，不会重跑已经跑完的步骤，也不会重跑这个步骤里已经走过的部分——进度由编译器生成的状态机保管，你不用手写游标。
+- 没写 yield 的步骤内部仍然是不可切的一整块。所以"某个循环本身要 20ms"时，加一句 `yield return null` 比调预算有用。
 
 | 成员 | 含义 |
 |---|---|
@@ -125,13 +125,13 @@ p.RunSlice(8);   // 跑几步，累计超过 8ms 就停；返回 Completed / Sus
 步骤可以在 `Run` 里告诉框架"接下来怎么走"，不用让下游每一步都自己判断"这次有没有活"：
 
 ```csharp
-protected override void Run()
+protected override IEnumerator Run()
 {
     if (!Table.NeedsWork(out string why))
     {
         Emit(Slots.Stats, Table.LastStats);   // 先给下游一个有效产物
         SkipRound(why);                        // 本轮剩下的步骤不跑
-        return;
+        yield break;
     }
     ...
 }
@@ -171,12 +171,12 @@ sealed class Summer : StepBase
         Produce(Slots.Total);                    // 写什么
     }
 
-    protected override void Run()
+    protected override IEnumerator Run()
     {
         int sum = 0;
         for (int i = 0; i < _in.Count; i++) sum += _in[i];
         Emit(Slots.Total, sum);
-    }
+        yield break;         // 没有可切点：一次跑完
 }
 ```
 
@@ -195,11 +195,11 @@ sealed class ApplyOverride : StepBase
         ConsumeOptional(Slots.OverrideConfig, o => _override = o);   // 全图没人产出它也合法
     }
 
-    protected override void Run()
+    protected override IEnumerator Run()
     {
         var cfg = _override.HasValue ? _override.Value : DifficultyConfig.Default;
         Emit(Slots.Difficulty, cfg);
-    }
+        yield break;
 }
 ```
 
@@ -304,7 +304,7 @@ dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 
 ## 版本
 
-当前 `0.5.1`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
+当前 `0.7.1`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
 
 ## License
 

@@ -1,4 +1,6 @@
 using System;
+using System.Collections;
+using System.Diagnostics;
 
 namespace FlowKit.Tests
 {
@@ -29,6 +31,7 @@ namespace FlowKit.Tests
             StaleValue();
             StagesExposed();
             OptionalSlot();
+            Timing();
 
             return Check.Summary();
         }
@@ -421,6 +424,91 @@ namespace FlowKit.Tests
 
                 p.Run();
                 Check.Eq(0, p.Read(Slots.Total), "第二轮没写 → None，不是上一轮的 1");
+
+                p.Dispose();
+            });
+        }
+        // ------------------------------------------------------------
+        // 0.7.1 观测：片数、片预算、每步累计耗时
+        // ------------------------------------------------------------
+
+        /// <summary>切片计时用：每轮活够 ms 毫秒再 yield 一次。用忙等而不是 Sleep，跟真实步骤的形态一致。</summary>
+        private sealed class BurnStep : StepBase
+        {
+            private readonly int _iterations;
+            private readonly double _ms;
+            public int Loops;
+
+            public BurnStep(int iterations, double ms) { _iterations = iterations; _ms = ms; }
+
+            protected override void Declare() => Produce(Slots.Total);
+
+            protected override IEnumerator Run()
+            {
+                long ticksPerLoop = (long)(_ms * Stopwatch.Frequency / 1000.0);
+                int sum = 0;
+                for (int i = 0; i < _iterations; i++)
+                {
+                    long until = Stopwatch.GetTimestamp() + ticksPerLoop;
+                    while (Stopwatch.GetTimestamp() < until) { }
+                    sum += i;
+                    Loops++;
+                    yield return null;
+                }
+                Emit(Slots.Total, sum);
+            }
+        }
+
+        private static void Timing()
+        {
+            Check.Case("切片计时：预算用完就停在 yield 处，片数 = 进入次数", () =>
+            {
+                var step = new BurnStep(60, 0.25);
+                var p = new Pipeline().Add(step);
+                p.Setup();
+
+                int slices = 0;
+                while (!p.IsRunComplete && slices < 500) { p.RunSlice(1.2); slices++; }
+
+                Check.True(slices > 1, $"被切成了多片（实际 {slices}）");
+                Check.Eq(slices, p.SlicesThisRound, "SlicesThisRound 等于实际调用 RunSlice 的次数");
+                Check.Eq(slices, step.RunCountThisRound, "每轮进入次数等于片数");
+                Check.Eq(60, step.Loops, "60 轮全跑完");
+                Check.True(step.TotalMillisecondsThisRound >= step.LastMilliseconds,
+                    $"累计({step.TotalMillisecondsThisRound:F3}) ≥ 末片({step.LastMilliseconds:F3})");
+                Check.True(Math.Abs(p.SliceBudgetMilliseconds - 1.2) < 1e-9, "SliceBudgetMilliseconds 记的是 1.2");
+
+                p.Dispose();
+            });
+
+            Check.Case("切片计时：不限预算只切一片，预算记 0", () =>
+            {
+                var step = new BurnStep(20, 0.05);
+                var p = new Pipeline().Add(step);
+                p.Setup();
+
+                p.Run();
+
+                Check.Eq(1, p.SlicesThisRound, "不限预算 → 一片跑完");
+                Check.Eq(0d, p.SliceBudgetMilliseconds, "预算记 0");
+                Check.Eq(1, step.RunCountThisRound, "只进入一次");
+
+                p.Dispose();
+            });
+
+            Check.Case("切片计时：新一轮把片数与每步累计全部归零", () =>
+            {
+                var step = new BurnStep(10, 0.2);
+                var p = new Pipeline().Add(step);
+                p.Setup();
+
+                while (!p.IsRunComplete) p.RunSlice(0.5);
+                Check.True(p.SlicesThisRound > 1, "第一轮被切开了");
+
+                p.BeginRun();
+                Check.Eq(0, p.SlicesThisRound, "新一轮片数归零");
+                Check.Eq(0, step.RunCountThisRound, "新一轮每步进入次数归零");
+                Check.Eq(0d, step.TotalMillisecondsThisRound, "新一轮每步累计归零");
 
                 p.Dispose();
             });

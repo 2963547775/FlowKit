@@ -92,6 +92,18 @@ namespace FlowKit.Unity
         /// <summary>上一次推进实际跑了几步。编辑器驱动靠它决定要不要重绘。</summary>
         public int LastTickSteps { get; private set; }
 
+        /// <summary>上一次推进总共花了多少毫秒（所有片合计）。</summary>
+        public double LastTickMilliseconds { get; private set; }
+
+        /// <summary>上一次推进跑了几片。大于 1 说明那一帧发生了跨片。</summary>
+        public int LastTickSlices { get; private set; }
+
+        /// <summary>上一次推进跑完了几轮（通常 0 或 1，roundsPerFrame 大时可能更多）。</summary>
+        public int LastTickRounds { get; private set; }
+
+        /// <summary>上一次推进的预算（毫秒）。0 = 不限。</summary>
+        public double LastTickBudgetMilliseconds { get; private set; }
+
         /// <summary>一整轮跑完时触发。第二个参数：本轮是否被步骤请求提前结束。</summary>
         public event Action<Pipeline, bool> RoundCompleted;
 
@@ -457,6 +469,9 @@ namespace FlowKit.Unity
 
             _tickSw.Restart();
             LastTickSteps = 0;
+            LastTickSlices = 0;
+            LastTickRounds = 0;
+            LastTickBudgetMilliseconds = budgetMs > 0 ? budgetMs : 0;
 
             int maxRounds = Mathf.Max(1, roundsPerFrame);
             for (int i = 0; i < maxRounds; i++)
@@ -464,7 +479,20 @@ namespace FlowKit.Unity
                 double remaining = budgetMs > 0 ? budgetMs - _tickSw.Elapsed.TotalMilliseconds : 0;
                 if (i > 0 && budgetMs > 0 && remaining <= 0) break;
 
+                int slicesBefore = _pipeline.SlicesThisRound;
+                int stepsBefore = _pipeline.StepsDoneThisRound;
+
                 var result = _pipeline.RunSlice(remaining);
+
+                // 这一片里可能刚好开了新一轮（RunSlice 内部会 BeginRun 并把计数归零），
+                // 此时差值会是负数，直接取新值。
+                int slices = _pipeline.SlicesThisRound - slicesBefore;
+                if (slices < 0) slices = _pipeline.SlicesThisRound;
+                int steps = _pipeline.StepsDoneThisRound - stepsBefore;
+                if (steps < 0) steps = _pipeline.StepsDoneThisRound;
+
+                LastTickSlices += slices;
+                LastTickSteps += steps;
 
                 if (result == SliceResult.Failed)
                 {
@@ -487,6 +515,7 @@ namespace FlowKit.Unity
 
                 // 一轮完整跑完
                 RoundCount++;
+                LastTickRounds++;
                 RoundCompleted?.Invoke(_pipeline, _pipeline.LastRoundSkipped);
 
                 if (_pipeline.TakeStopRequest())
@@ -502,7 +531,11 @@ namespace FlowKit.Unity
             }
 
             _tickSw.Stop();
+            LastTickMilliseconds = _tickSw.Elapsed.TotalMilliseconds;
         }
+
+        /// <summary>上一次推进是否发生了跨片（同一轮被切成多片）。</summary>
+        public bool LastTickSliced => LastTickSlices > 1;
 
         // ============================ Profiler 与事件 ============================
 
