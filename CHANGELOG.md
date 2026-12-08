@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.1] - 2026-12-08
+
+### Fixed
+
+- **`PipelineHostEditorDriver` 用了 Unity 6 已过时的 `FindObjectsByType<T>(FindObjectsInactive, FindObjectsSortMode)`**，编译出一条 CS0618。换成不带 sort 参数的重载：原来传的就是 `FindObjectsSortMode.None`（不排序），行为不变。顺带把编辑器侧同样的写法（`TerrainPresetMenu`）一起改了，`Runtime` 与 `Editor` 两层现在 0 警告 0 错误。
+
 ## [0.5.0] - 2026-12-07
 
 加连续运行、步骤流控、编辑器每帧驱动，以及 GPU 管道封装。

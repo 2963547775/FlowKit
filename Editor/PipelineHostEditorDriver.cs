@@ -75,8 +75,7 @@ namespace FlowKit.Editor
             Hosts.Clear();
             Failures.Clear();
 
-            var found = UnityEngine.Object.FindObjectsByType<PipelineHost>(
-                FindObjectsInactive.Include, FindObjectsSortMode.None);
+            var found = UnityEngine.Object.FindObjectsByType<PipelineHost>(FindObjectsInactive.Include);
 
             for (int i = 0; i < found.Length; i++)
             {
