@@ -2,6 +2,34 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.0] - 2026-12-10
+
+把 0.8.0 只做了一半的全局槽补完：让消费者能**声明**依赖，并且能**看见**注册表。
+
+0.8.0 之后，消费全局槽只有 `GlobalSlot.TryGet` / `Get` 一条路。`Get()` 一行就能拿到，于是没人愿意去 `Declare` 里登记——依赖变隐形，Inspector 上看不出这一步依赖地形，"让依赖可见"这个目标就是空的。这一版把声明式入口补上，并把"看不见"补成面板。
+
+### Added
+
+- **`StepBase.ConsumeExternal<T>(GlobalSlot<T>, Action<Optional<T>>)`**：在 `Declare` 里声明一条外部依赖。每轮 `Run` 前注入一次，有值 `Some`、没发布 `None`，所以不会残留上一轮的值。**不进 `ConsumesList`**——那张表要参与"谁产谁消"校验和建边，全局槽在别的流程里，进图就会报 `MissingProducerException`；只记进新的 `ExternalsList`。
+- **`StepBase.ReadsExternal` / `StepBase.IsExternalRead(SlotBase)`**：给面板、报告和自定义 UI 查"这一步依赖哪些外部槽"。
+- **宿主 Inspector 的「全局槽（进程级）」面板**：列出每条有值的槽、类型、写者、发布距今，带一个「清空」按钮（编辑器预览不走 `RuntimeInitializeOnLoadMethod`，需要手动出口）。消费方是 `FlowGlobals.Snapshot()`，只读，跨帧持有的是新数组。
+- **报告里外部依赖单列 `外[...]`**：混在 `读[...]` 里会让人以为它有顺序保证。
+- **`Docs/开发规范.md` 按方案 §10 补齐**：目录、命名、槽 vs 全局槽对照表、跨帧语义、成员白名单、四段生命周期、§5.5 的例外、撤销先于释放与引用型所有权、宿主只读、提交前清单三条、附录 A 四行。
+- **`tests`：+5 项**（没发布时注入 None 且不报缺失产出、另一条流程发布后读到值、写者 Dispose 后回到 None、不进程内读列表且报告含 `外[...]`、`Declare` 之外调用抛）。
+
+### Changed
+
+- `StepBase.BeginDeclare` 一并清 `ExternalsList`。
+
+### 未做
+
+- 跨流程的自动排序与依赖图（方案 §2.2 明确不做）。
+
+### 验证
+
+- `Runtime` + `Editor` 全量对 `UnityEngine.dll` / `UnityEditor.dll` 编译，**0 错误 0 警告**（`netstandard2.1`、`LangVersion 9.0`）。
+- 仓库自测 `tests/FlowKit.Tests` **40 项全通过**（原 35 项无回归）。
+
 ## [0.8.0] - 2026-12-10
 
 跨流程共享。槽是 Pipeline 内的（`Setup` 时校验"谁产谁消"），跨流程一律不认；要把一条流程的产物交给另一条流程，原来只能手搓静态字段，而手搓的问题全在所有权上：谁写的、谁该清、别人抢写怎么发现。这一步把所有权补上。

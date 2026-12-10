@@ -56,6 +56,9 @@ namespace FlowKit.Editor
         private bool _pendingStructural;
         private bool _pendingAny;
 
+        /// <summary>全局槽面板的展开状态。进程级信息，折叠偏好跨宿主共用一份。</summary>
+        private static bool _showGlobals;
+
         private void OnEnable()
         {
             EditorApplication.update += OnEditorUpdate;
@@ -427,6 +430,7 @@ namespace FlowKit.Editor
             DrawSummary(p);
             EditorGUILayout.Space(4);
             DrawStages(p);
+            DrawGlobals();
             DrawFooter(p, host);
 
             if (host.IsContinuousActive || (Application.isPlaying && p.IsRunning)) AutoRepaint();
@@ -562,7 +566,21 @@ namespace FlowKit.Editor
 
             sb.Append("读[");
             AppendNames(sb, step.Reads, step);
-            sb.Append("]  写[");
+            sb.Append(']');
+
+            // 全局槽单列一组：它不是图上的边，混在读[]里会让人以为有顺序保证
+            if (step.ReadsExternal.Count > 0)
+            {
+                sb.Append("  外[");
+                for (int i = 0; i < step.ReadsExternal.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(step.ReadsExternal[i].Name);
+                }
+                sb.Append(']');
+            }
+
+            sb.Append("  写[");
             AppendNames(sb, step.Writes, null);
             sb.Append(']');
 
@@ -580,6 +598,57 @@ namespace FlowKit.Editor
                 var slot = slots[i];
                 sb.Append(owner != null && owner.IsOptionalRead(slot) ? slot.Name + "?" : slot.Name);
             }
+        }
+
+        /// <summary>
+        /// 全局槽是进程级的，不属于某一条流程，但没有别的地方能看它。
+        /// 只读 + 一个手动清空按钮：编辑器预览不走 RuntimeInitializeOnLoadMethod，需要这个出口。
+        /// </summary>
+        private void DrawGlobals()
+        {
+            EditorGUILayout.Space(6);
+
+            GlobalSlotInfo[] rows = FlowGlobals.Snapshot();
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                string title = rows.Length > 0 ? "全局槽（进程级）  " + rows.Length + " 条" : "全局槽（进程级）  空";
+                _showGlobals = EditorGUILayout.Foldout(_showGlobals, title, true);
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("清空", EditorStyles.miniButton, GUILayout.Width(48f)))
+                {
+                    FlowGlobals.ClearAll();
+                    Repaint();
+                }
+            }
+
+            if (!_showGlobals) return;
+
+            if (rows.Length == 0)
+            {
+                EditorGUILayout.LabelField("还没有流程发布全局槽。", EditorStyles.miniLabel);
+                return;
+            }
+
+            EditorGUI.indentLevel++;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                GlobalSlotInfo row = rows[i];
+                int age = row.AgeMilliseconds;
+                string ageText = age < 2000 ? age + " ms 前" : (age / 1000f).ToString("F1") + " s 前";
+
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    EditorGUILayout.LabelField(row.Name, GUILayout.Width(170f));
+                    EditorGUILayout.LabelField(row.ValueType != null ? row.ValueType.Name : "?",
+                        EditorStyles.miniLabel, GUILayout.Width(120f));
+                    GUILayout.Label("← " + row.OwnerName, EditorStyles.miniLabel, GUILayout.Width(150f));
+                    GUILayout.Label(ageText, EditorStyles.miniLabel);
+                }
+            }
+            EditorGUI.indentLevel--;
+
+            EditorGUILayout.LabelField("只读。写入只能由步骤 Publish；写者 Teardown 时条目自动撤走。", EditorStyles.miniLabel);
         }
 
         private static void DrawFooter(Pipeline p, PipelineHost host)

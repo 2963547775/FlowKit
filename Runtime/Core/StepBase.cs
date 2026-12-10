@@ -21,6 +21,14 @@ namespace FlowKit
 
         /// <summary>ConsumesList 里哪些是用 ConsumeOptional 声明的。不影响排序，只影响缺失检查。</summary>
         internal readonly HashSet<SlotBase> OptionalConsumes = new HashSet<SlotBase>();
+
+        /// <summary>
+        /// ConsumeExternal 声明的外部依赖（全局槽）。**刻意不进 ConsumesList**：
+        /// 那张表要参与"谁产谁消"校验、建边、排序，而全局槽在别的流程里，进图就会报
+        /// MissingProducerException。这里只用于 Inspector 显示和 IsExternalRead 查询。
+        /// </summary>
+        internal readonly List<SlotBase> ExternalsList = new List<SlotBase>();
+
         internal readonly List<Action> Injectors = new List<Action>();
 
         private HashSet<SlotBase> _producedSet;
@@ -60,8 +68,16 @@ namespace FlowKit
         private bool _suspendRequested;
         private bool _suspendRejected;
 
-        /// <summary>这个步骤声明要读的槽（按声明顺序）。外部想展示依赖关系时用。</summary>
+        /// <summary>
+        /// 这个步骤声明要读的**流程内**槽（按声明顺序）。外部想展示依赖关系时用。
+        /// 不含 ConsumeExternal 声明的全局槽——那些看 <see cref="ReadsExternal"/>。
+        /// </summary>
         public IReadOnlyList<SlotBase> Reads => ConsumesList;
+
+        /// <summary>
+        /// 这个步骤声明要读的**全局槽**（按声明顺序）。不参与排序、不校验产出者。
+        /// </summary>
+        public IReadOnlyList<SlotBase> ReadsExternal => ExternalsList;
 
         /// <summary>这个步骤声明要写的槽（按声明顺序）。</summary>
         public IReadOnlyList<SlotBase> Writes => ProducesList;
@@ -90,6 +106,7 @@ namespace FlowKit
             ProducesList.Clear();
             ConsumesList.Clear();
             OptionalConsumes.Clear();
+            ExternalsList.Clear();
             Injectors.Clear();
             _producedSet = new HashSet<SlotBase>();
             _declaring = true;
@@ -157,6 +174,37 @@ namespace FlowKit
 
         /// <summary>这个槽是不是用 ConsumeOptional 声明的（不要求产出者、不参与排序）。</summary>
         public bool IsOptionalRead(SlotBase slot) => slot != null && OptionalConsumes.Contains(slot);
+
+        /// <summary>
+        /// 声明本步骤依赖一条**外部全局槽**（别的流程发布的）。每轮 Run 之前注入一次：
+        /// 有值给 Some，没发布过给 None。
+        ///
+        /// 三点和 ConsumeOptional 一样、一点不同：
+        /// 1. 一定不参与排序——全局没有"谁先跑"的保证，读到上一轮的值是正常状态；
+        /// 2. 每轮都会调一次 inject，所以不会残留上一轮的值；
+        /// 3. **不进 ConsumesList**，所以不参与"谁产谁消"校验（否则会报 MissingProducerException），
+        ///    只记进 ExternalsList 供 Inspector 展示。
+        ///
+        /// 为什么要声明而不是在 Run 里直接 GlobalSlot.TryGet：后者能让依赖隐形，
+        /// 面板上看不出这一步依赖地形，这个功能"让依赖可见"的目标就废了。
+        /// </summary>
+        protected void ConsumeExternal<T>(GlobalSlot<T> slot, Action<Optional<T>> inject)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            if (inject == null) throw new ArgumentNullException(nameof(inject));
+            if (!_declaring)
+                throw new FlowException($"{Name}.ConsumeExternal 只能在 Declare 内调用。");
+
+            ExternalsList.Add(slot);
+            Injectors.Add(() =>
+            {
+                if (FlowGlobals.TryRead(slot, out T v)) inject(Optional<T>.Some(v));
+                else inject(Optional<T>.None);
+            });
+        }
+
+        /// <summary>这个槽是不是用 ConsumeExternal 声明的全局槽。</summary>
+        public bool IsExternalRead(SlotBase slot) => slot != null && ExternalsList.Contains(slot);
 
         // ===================== 运行期写值 =====================
 

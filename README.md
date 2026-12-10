@@ -228,7 +228,11 @@ public static readonly GlobalSlot<TerrainWorld> World = new GlobalSlot<TerrainWo
 // 生产者：Run 的完成路径上发布，每轮覆盖
 Publish(TerrainSlots.World, new TerrainWorld(version, table, anchors));
 
-// 消费者：直接读。不需要把生产者的 Pipeline 引用递过来
+// 消费者（步骤里）：Declare 里声明，之后当普通字段用
+ConsumeExternal(TerrainSlots.World, v => _world = v);
+... _world.HasValue ? _world.Value.Anchors : default ...
+
+// 非步骤代码（宿主、编辑器工具）才直接读
 if (TerrainSlots.World.TryGet(out TerrainWorld world)) { ... }
 ```
 
@@ -240,7 +244,11 @@ if (TerrainSlots.World.TryGet(out TerrainWorld world)) { ... }
 | 不许缓存引用 | 引用型（`GraphicsBuffer`、`RenderTexture`）拿到后当轮用，别存进跨轮字段 |
 | 进 Play 清空 | 关掉域重载也不会残留上一次的句柄 |
 
-**当前版本读全局槽一律用 `TryGet` / `Get`。** 声明式的 `ConsumeExternal`（把依赖登记进图、在 Inspector 上显示）还没做，所以用全局槽的步骤要自己在注释里写清"依赖哪条槽"——这是现在唯一的不足。设计取舍见 `Docs/全局槽方案.md`。
+`ConsumeExternal` 三点和 `ConsumeOptional` 一样：**不参与排序**（没有"谁先跑"的保证，读到上一轮的值是正常状态）、每轮必调一次（不会残留上一轮的值）、注入的是 `Optional<T>`。不同的一点：它**不进 `ConsumesList`**，所以不参与"谁产谁消"校验，全图没人发布也不会报 `MissingProducerException`——只记进 `ReadsExternal`，在 Inspector 和报告里单列成 `外[...]`。
+
+规矩只有一条是硬的：**步骤里只能用 `ConsumeExternal`，`TryGet` / `Get` 留给非步骤代码**。`Get()` 一行就能拿到，谁还去 `Declare` 里登记？依赖一旦隐形，面板上就看不出这一步依赖地形，"让依赖可见"这个目标就废了。
+
+宿主 Inspector 底部有一块「全局槽（进程级）」折叠面板，列出每条槽的写者与发布距今，带一个手动清空按钮（编辑器预览不走 `RuntimeInitializeOnLoadMethod`，需要这个出口）。设计取舍见 `Docs/全局槽方案.md`。
 
 ## 流程资产
 

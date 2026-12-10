@@ -28,6 +28,11 @@ namespace FlowKit.Tests
             SnapshotShape();
             GetThrowsWhenEmpty();
             ClearAllWipes();
+            ExternalWithoutPublisher();
+            ExternalInjectsValue();
+            ExternalBackToNone();
+            ExternalNotInGraph();
+            ExternalOutsideDeclareThrows();
         }
 
         private static void PublishAndRead()
@@ -236,6 +241,116 @@ namespace FlowKit.Tests
                 Check.True(!Count.TryGet(out int _), "读不到");
             });
         }
+    private static void ExternalWithoutPublisher()
+        {
+            Check.Case("ConsumeExternal：全图没人发布也不报 MissingProducer，注入 None", () =>
+            {
+                FlowGlobals.ClearAll();
+
+                var consumer = new GlobalConsumer { Global = Count };
+                using var p = new Pipeline().Add(consumer);
+
+                // 关键：进 ConsumesList 的话这一句会抛 MissingProducerException
+                p.Setup();
+                p.Run();
+
+                Check.True(!consumer.Seen.HasValue, "没发布时是 None");
+                Check.Eq(1, consumer.Rounds, "Run 照跑");
+            });
+        }
+
+        private static void ExternalInjectsValue()
+        {
+            Check.Case("ConsumeExternal：另一条流程发布后，消费者读到值", () =>
+            {
+                FlowGlobals.ClearAll();
+
+                var producer = new GlobalPublisher { Global = Count, Value = 5 };
+                var pipelineA = new Pipeline().Add(producer);
+                pipelineA.Setup();
+                pipelineA.Run();
+
+                var consumer = new GlobalConsumer { Global = Count };
+                using var pipelineB = new Pipeline().Add(consumer);
+                pipelineB.Setup();
+                pipelineB.Run();
+
+                Check.True(consumer.Seen.HasValue && consumer.Seen.Value == 5, "注入 Some(5)");
+
+                // 跨流程读上一轮的值本来就是主用法，这里再跑一轮确认稳定
+                producer.Value = 6;
+                pipelineA.Run();
+                pipelineB.Run();
+                Check.True(consumer.Seen.HasValue && consumer.Seen.Value == 6, "下一轮读到新值");
+
+                pipelineA.Dispose();
+            });
+        }
+
+        private static void ExternalBackToNone()
+        {
+            Check.Case("ConsumeExternal：写者 Dispose 之后，消费者的下一轮注入回 None", () =>
+            {
+                FlowGlobals.ClearAll();
+
+                var producer = new GlobalPublisher { Global = Count, Value = 8 };
+                var pipelineA = new Pipeline().Add(producer);
+                pipelineA.Setup();
+                pipelineA.Run();
+
+                var consumer = new GlobalConsumer { Global = Count };
+                using var pipelineB = new Pipeline().Add(consumer);
+                pipelineB.Setup();
+                pipelineB.Run();
+                Check.True(consumer.Seen.HasValue && consumer.Seen.Value == 8, "先读到 8");
+
+                pipelineA.Dispose();
+                pipelineB.Run();
+
+                Check.True(!consumer.Seen.HasValue, "撤牌之后注入 None，不会残留 8");
+                Check.Eq(2, consumer.Rounds, "两轮都跑了");
+            });
+        }
+
+        private static void ExternalNotInGraph()
+        {
+            Check.Case("ConsumeExternal：不进程内读列表、不进图，报告里单列 外[]", () =>
+            {
+                FlowGlobals.ClearAll();
+
+                var consumer = new GlobalConsumer { Global = Count };
+                using var p = new Pipeline().Add(consumer);
+                p.Setup();
+                p.Run();
+
+                Check.Eq(0, consumer.Reads.Count, "读[] 里没有它");
+                Check.Eq(1, consumer.ReadsExternal.Count, "外[] 里有一条");
+                Check.True(consumer.ReadsExternal[0] == Count, "就是那条槽");
+                Check.True(consumer.SawExternalAsExternal, "IsExternalRead 认得它");
+                Check.True(!consumer.IsOptionalReadForTest, "没被当成可选读");
+
+                string report = p.GetReport();
+                Check.True(report.Contains("外[" + Count.Name + "]"), "报告里有 外[槽名]：\n" + report);
+            });
+        }
+
+        private static void ExternalOutsideDeclareThrows()
+        {
+            Check.Case("ConsumeExternal：Declare 之外调用 → FlowException", () =>
+            {
+                FlowGlobals.ClearAll();
+
+                var consumer = new GlobalConsumer { Global = Count };
+                using var p = new Pipeline().Add(consumer);
+                p.Setup();
+                p.Run();
+
+                var ex = Check.ThrowsAndReturns<FlowException>(
+                    () => consumer.CallExternalOutsideDeclare(),
+                    "Declare 之外 ConsumeExternal");
+                Check.True(ex.Message.Contains("Declare"), "文案指向 Declare");
+            });
+        }
     }
 
     // ===================== 测试用步骤 =====================
@@ -295,5 +410,30 @@ namespace FlowKit.Tests
         }
 
         protected override IEnumerator Run() { yield break; }
+    }
+
+    /// <summary>消费一条全局槽。Seen 每轮重新注入，所以它同时验"不残留上一轮的值"。</summary>
+    internal sealed class GlobalConsumer : StepBase
+    {
+        public GlobalSlot<int> Global;
+        public Optional<int> Seen;
+        public int Rounds;
+
+        public bool SawExternalAsExternal => IsExternalRead(Global);
+        public bool IsOptionalReadForTest => IsOptionalRead(Global);
+
+        protected override void Declare()
+        {
+            ConsumeExternal(Global, v => Seen = v);
+        }
+
+        protected override IEnumerator Run()
+        {
+            Rounds++;
+            yield break;
+        }
+
+        /// <summary>给"Declare 之外调用应当抛"的用例用。</summary>
+        public void CallExternalOutsideDeclare() => ConsumeExternal(Global, _ => { });
     }
 }

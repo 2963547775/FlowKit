@@ -980,11 +980,16 @@ namespace FlowKit
                     var writes = new List<string>();
                     for (int k = 0; k < step.ProducesList.Count; k++) writes.Add(step.ProducesList[k].Name);
 
+                    // 全局槽单独一组：它们不是图上的边，混在读[]里会让人以为有顺序保证
+                    var externals = new List<string>();
+                    for (int k = 0; k < step.ExternalsList.Count; k++) externals.Add(step.ExternalsList[k].Name);
+
                     var stepMark = _running && s == _cursor && i == _cursorStep ? "→" : " ";
                     // 累计耗时 + 片数：跨片的步骤光看单片会低估。片数 0 表示本轮没跑。
                     string slices = step.RunCountThisRound > 1 ? $" ×{step.RunCountThisRound}片" : "";
+                    string externalText = externals.Count > 0 ? $" 外[{string.Join(",", externals)}]" : "";
                     sb.AppendLine($"    {stepMark} {step.Name,-28} {step.TotalMillisecondsThisRound,8:F3} ms{slices,-6}  " +
-                                  $"读[{string.Join(",", reads)}] 写[{string.Join(",", writes)}]");
+                                  $"读[{string.Join(",", reads)}]{externalText} 写[{string.Join(",", writes)}]");
                 }
             }
             return sb.ToString();
