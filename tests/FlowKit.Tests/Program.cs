@@ -32,6 +32,7 @@ namespace FlowKit.Tests
             StagesExposed();
             OptionalSlot();
             Timing();
+            GlobalSlotTests.Run();
 
             return Check.Summary();
         }

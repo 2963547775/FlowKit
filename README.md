@@ -217,6 +217,31 @@ sealed class ApplyOverride : StepBase
 
 每轮注入时一定调用一次你的 lambda（`None` 也调），所以赋值不会留下上一轮的值。
 
+## 全局槽：跨流程共享
+
+槽是**Pipeline 内**的：`Setup` 时会校验"谁产谁消"，跨流程一律不认。要把一条流程的产物交给另一条流程（比如独立出去的草地流程要用地形算好的数据），用 `GlobalSlot<T>`：
+
+```csharp
+// 生产者那边声明，消费者单向引用这个静态字段
+public static readonly GlobalSlot<TerrainWorld> World = new GlobalSlot<TerrainWorld>("Terrain.世界快照");
+
+// 生产者：Run 的完成路径上发布，每轮覆盖
+Publish(TerrainSlots.World, new TerrainWorld(version, table, anchors));
+
+// 消费者：直接读。不需要把生产者的 Pipeline 引用递过来
+if (TerrainSlots.World.TryGet(out TerrainWorld world)) { ... }
+```
+
+| 规矩 | 说明 |
+|---|---|
+| 单写者 | 同一个全局槽只有发布它的那个步骤能写，别人写直接抛 `FlowException` |
+| 自动撤牌 | 写者 `Teardown` 时框架先撤销条目、再让它释放资源，不会留下野句柄 |
+| 长期有效 | 和槽相反：槽只认"本轮写入"，全局槽是"发布后一直算数"，所以过期与否要生产者自己用**内容版本号**表达 |
+| 不许缓存引用 | 引用型（`GraphicsBuffer`、`RenderTexture`）拿到后当轮用，别存进跨轮字段 |
+| 进 Play 清空 | 关掉域重载也不会残留上一次的句柄 |
+
+**当前版本读全局槽一律用 `TryGet` / `Get`。** 声明式的 `ConsumeExternal`（把依赖登记进图、在 Inspector 上显示）还没做，所以用全局槽的步骤要自己在注释里写清"依赖哪条槽"——这是现在唯一的不足。设计取舍见 `Docs/全局槽方案.md`。
+
 ## 流程资产
 
 不想在每个 `PipelineHost` 上重复配步骤时，把清单存成 `FlowAsset`：

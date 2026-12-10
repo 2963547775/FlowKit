@@ -2,6 +2,38 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.8.0] - 2026-12-10
+
+跨流程共享。槽是 Pipeline 内的（`Setup` 时校验"谁产谁消"），跨流程一律不认；要把一条流程的产物交给另一条流程，原来只能手搓静态字段，而手搓的问题全在所有权上：谁写的、谁该清、别人抢写怎么发现。这一步把所有权补上。
+
+设计记录见 `Docs/全局槽方案.md`（含跨帧语义与承载者）。
+
+### Added
+
+- **`GlobalSlot<T>`**：跨流程的值位。和 `Slot<T>` 一样靠 `static readonly` 字段当身份，但语义是"发布后长期有效"，不是"本轮有效"。刻意做成独立类型——两种语义共用一个 `TryRead` 会产生"对方上一帧发的、到你这轮读不到"这种最难查的 bug。带 `TryGet` / `Get` / `HasValue`。
+- **`FlowGlobals`**：进程级注册表。`TryRead` / `Publish` / `Revoke` / `RevokeByOwner` / `ClearAll` / `Snapshot` / `Count`。**单写者**：别人抢写直接抛 `FlowException` 并在文案里点名占用人。`Publish` 是 `internal`，业务代码在编译期就调不到写入口。
+- **`StepBase.Publish<T>` / `StepBase.Revoke<T>`**：步骤侧唯一写入口。`Publish` 会拦下 `Suspend` 之后的发布（半成品不许交出去）。
+- **`GlobalSlotInfo`**：诊断快照的一行（槽名 / 类型 / 写者 / 发布距今毫秒）。`FlowGlobals.Snapshot()` 返回新数组，面板可以跨帧持有。
+- **`FlowGlobalsLifecycle`**（`Runtime/Unity`）：`SubsystemRegistration` 时 `ClearAll`。关掉域重载时静态字段不重置，不清就会拿到上一次 Play 已 Release 的句柄。
+- **`Docs/全局槽方案.md`**：动机、语义、跨帧、承载者与访问路径、被否决的备选、验收清单。
+- **`tests`：全局槽 10 项**（发布/读取、覆盖、抢写、null 撤销、撤牌早于释放、只撤自己的、半装配不留残留、快照形状、`Get` 抛、`ClearAll`）。`Check.ThrowsAndReturns` 是一并加的测试辅助。
+
+### Changed
+
+- **`StepBase.TeardownInternal`**：改成先 `FlowGlobals.RevokeByOwner(this)`、再 `Teardown()`。顺序反过来会留一个窗口，让别的流程读到已经 `Release` 的 `GraphicsBuffer`，表现是偶发崩溃且崩溃点离原因很远。
+- **`Pipeline.Dispose`**：半装配分支（`Setup` 抛异常那条路）也调一次 `RevokeByOwner`，防止"Setup 里发布过、Dispose 时没有 Teardown 可跑"的残留。
+- `README` 增「全局槽：跨流程共享」一节。
+
+### 未做
+
+- `ConsumeExternal`（声明式登记外部依赖、Inspector 显示）与全局槽诊断面板，按方案 §8 留到下一步。**当前用全局槽的步骤需要自己在注释里写清依赖哪条槽。**
+- `Docs/开发规范.md` 尚未补"槽 vs 全局槽""跨帧语义""撤销先于释放"三节，等 `ConsumeExternal` 落地一并写。
+
+### 验证
+
+- `Runtime/Core` 全部源码 + `Runtime/Unity/FlowGlobalsLifecycle.cs` 在 `6000.6.5f1` 的 Managed dll 上 **0 错误 0 警告**（`netstandard2.1`）。
+- 仓库自测 `tests/FlowKit.Tests` **35 项全通过**（原有 25 项无回归）。
+
 ## [0.7.1] - 2026-12-08
 
 只加观测，不动调度。目的是让 Inspector 一眼看出"这一帧跨没跨帧、预算打满没有、谁在吃时间"。

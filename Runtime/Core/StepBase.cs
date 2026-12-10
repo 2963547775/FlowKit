@@ -179,6 +179,40 @@ namespace FlowKit
         /// <summary>读某个槽的值。只用于本步骤自己产出后又要在同一轮里用的场景。</summary>
         protected T ReadLocal<T>(Slot<T> slot) => _owner.ReadSlot(slot, this);
 
+        // ===================== 全局槽 =====================
+
+        /// <summary>
+        /// 发布一条全局槽，或覆盖自己上次发布的。每轮都可以调，同一个写者重复发布是合法覆盖。
+        ///
+        /// 不需要 Produce 声明，也不受"每轮必须 Emit"约束：全局是发布一次、长期有效。
+        ///
+        /// 三条纪律（违反任何一条都会出现"偶发、无法复现"的故障）：
+        /// 1. 只放在 Run 的**完成路径**上。分帧切点之前发布，下游会把半成品当成完整快照，而且不报错。
+        /// 2. 值必须不可变：struct 或只读视图。不要发 List / Dictionary / 可变容器，那等于把内部状态交出去。
+        /// 3. 要带内容版本号，让下游分辨"还是不是同一份"。版本号是**内容变更计数**，不是发布次数。
+        ///
+        /// 发布 null 视为撤销。
+        /// </summary>
+        protected void Publish<T>(GlobalSlot<T> slot, T value)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+
+            // 挂起意味着"我还没做完"，此时交出去的值会被下游当成完整结果。
+            if (_suspendRequested)
+                throw new FlowException($"{Name}：Suspend 之后不允许 Publish。把 Publish 挪到真正完成的那一次再执行。");
+
+            FlowGlobals.Publish(slot, value, this);
+        }
+
+        /// <summary>
+        /// 提前撤销自己发布的某条全局槽。一般不用——Teardown 会自动撤。
+        /// </summary>
+        protected void Revoke<T>(GlobalSlot<T> slot)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            FlowGlobals.Revoke(slot, this);
+        }
+
         // ===================== 流程控制 =====================
 
         /// <summary>
@@ -279,6 +313,12 @@ namespace FlowKit
         /// <summary>开启一次运行，把迭代器交给 Pipeline 驱动。</summary>
         internal IEnumerator BeginRun() => Run();
 
-        internal void TeardownInternal() => Teardown();
+        internal void TeardownInternal()
+        {
+            // 先撤牌，再释放。顺序反过来会留下一个窗口，让别的流程读到已经 Release 掉的句柄
+            // （比如 GraphicsBuffer），表现是偶发崩溃或渲染残缺，而且崩溃点离原因很远。
+            FlowGlobals.RevokeByOwner(this);
+            Teardown();
+        }
     }
 }

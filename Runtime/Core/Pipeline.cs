@@ -1003,7 +1003,13 @@ namespace FlowKit
             {
                 // 半装配状态：没有 Teardown 可跑，只解绑
                 DisposeStepIterator();
-                for (int i = 0; i < _steps.Count; i++) _steps[i]._owner = null;
+                for (int i = 0; i < _steps.Count; i++)
+                {
+                    // 照规定装配期不该发布全局槽，这里是防御：万一 Setup 里提前发了，
+                    // 不撤就会永远留在注册表里，而且写者已经解绑，谁也撤不掉它。
+                    FlowGlobals.RevokeByOwner(_steps[i]);
+                    _steps[i]._owner = null;
+                }
                 _values.Clear();
                 _writtenThisRun.Clear();
                 _producers.Clear();

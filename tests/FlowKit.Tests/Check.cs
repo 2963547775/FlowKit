@@ -47,13 +47,19 @@ namespace FlowKit.Tests
 
         public static void Throws<TEx>(Action body, string what) where TEx : Exception
         {
+            ThrowsAndReturns<TEx>(body, what);
+        }
+
+        /// <summary>同 Throws，但把异常实例带回来，方便进一步检查文案。</summary>
+        public static TEx ThrowsAndReturns<TEx>(Action body, string what) where TEx : Exception
+        {
             try
             {
                 body();
             }
-            catch (TEx)
+            catch (TEx e)
             {
-                return;
+                return e;
             }
             catch (Exception e)
             {
