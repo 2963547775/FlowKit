@@ -290,6 +290,8 @@ namespace FlowKit.Unity
             }
 
             _pipeline = p;
+            // 装配失败会把组件禁用；重建成功要恢复启用，否则修好配置后流程也不会跑。
+            enabled = true;
             SetupCompleted?.Invoke(p);
         }
 
@@ -597,6 +599,8 @@ namespace FlowKit.Unity
         {
             if (!Application.isPlaying) return;
             Build();
+            // Play 下 Start 不会再跑：Continuous 要重新起跑，否则组件启用了也没人推进。
+            if (IsReady && mode == RunMode.Continuous) StartContinuous();
         }
 
         [ContextMenu("FlowKit/跑一次")]

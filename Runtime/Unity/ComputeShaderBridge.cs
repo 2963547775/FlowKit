@@ -2,16 +2,23 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace FlowKit.Unity
 {
     /// <summary>
     /// 一个 compute kernel 的 GPU 管道封装。
     ///
-    /// 负责：结构化缓冲区的注册 / 按需扩容 / 释放 / 绑定、标量与向量参数设置、
-    /// 按元素数派发（线程组大小从 kernel 自己读）、同步读回。
+    /// 负责：结构化缓冲区的注册 / 按需扩容 / 释放 / 绑定、外部缓冲区的挂载、
+    /// 标量与向量参数设置、按元素数派发（线程组大小从 kernel 自己读）、同步读回。
     ///
-    /// 不负责：异步读回、多 kernel 共享缓冲区、indirect dispatch。
+    /// 两种模式：
+    /// 立刻执行（默认）——每个方法直接作用到 ComputeShader 上，适合"算完立刻读回"的步骤；
+    /// 录制（<see cref="Begin"/> 之后）——命令录进 ComputeCommandBuffer，由渲染管线统一提交。
+    /// 渲染 pass 里必须用录制模式：绕过 RenderGraph 直接 Dispatch，它看不到这条命令，
+    /// 就不知道该在哪插屏障、某块显存此刻能不能被重建，表现是偶发数据错乱，不报错。
+    ///
+    /// 不负责：异步读回、indirect dispatch。
     /// 它不碰槽、不含业务逻辑，生命周期跟宿主步骤一致：Setup 里 new，Teardown 里 Dispose。
     /// </summary>
     public sealed class ComputeShaderBridge : IDisposable
@@ -21,6 +28,12 @@ namespace FlowKit.Unity
             public int Stride;
             public int Capacity;
             public GraphicsBuffer Buffer;
+
+            /// <summary>
+            /// 这块缓冲是不是本桥建的。挂载进来的（<see cref="Attach"/>）为 false，
+            /// 释放与扩容都不归本桥管——否则两个共享同一块缓冲的桥会释放两次。
+            /// </summary>
+            public bool Owned;
         }
 
         private readonly string _label;
@@ -32,6 +45,12 @@ namespace FlowKit.Unity
         private int _kernel = -1;
         private int _groupSizeX = 1;
         private bool _disposed;
+
+        /// <summary>
+        /// 非 null 表示处于录制模式。命令录进它，不直接执行。
+        /// 每次 Begin 只在本帧的渲染 pass 内有效，pass 结束必须 End。
+        /// </summary>
+        private ComputeCommandBuffer _cmd;
 
         /// <summary>
         /// </summary>
@@ -46,6 +65,38 @@ namespace FlowKit.Unity
 
         /// <summary>当前绑定的 kernel 是否可用。</summary>
         public bool IsBound => !_disposed && _shader != null && _kernel >= 0;
+
+        // ===================== 执行模式 =====================
+
+        /// <summary>
+        /// 切到录制模式：之后的 SetBuffer / SetInt / SetFloat / SetVector / Dispatch
+        /// 只把命令录进 <paramref name="cmd"/>，不执行。由渲染管线在这一帧统一提交。
+        ///
+        /// 进了这个窗口就不要调 <see cref="SetData"/> / <see cref="Read"/>：
+        /// 命令还没提交，GPU 手上的仍是上一次的结果，读回来值看着正常但旧了一帧。
+        /// </summary>
+        public void Begin(ComputeCommandBuffer cmd)
+        {
+            ThrowIfDisposed();
+            if (cmd == null)
+                throw new ArgumentNullException(nameof(cmd), $"{Prefix}Begin 收到的命令缓冲是 null。");
+            _cmd = cmd;
+        }
+
+        /// <summary>
+        /// 退出录制模式。必须在渲染 pass 末尾调用。
+        ///
+        /// 漏调的后果：桥是跨帧复用的对象，_cmd 留着上一帧那个已经失效的命令缓冲，
+        /// 下一次在别处调 Dispatch 就会往它上面录，抛 ObjectDisposedException，
+        /// 而且报错点离真正的原因（上一帧忘了 End）很远。
+        /// </summary>
+        public void End()
+        {
+            _cmd = null;
+        }
+
+        /// <summary>是否处于录制模式。</summary>
+        public bool IsRecording => _cmd != null;
 
         // ===================== 缓冲区 =====================
 
@@ -72,10 +123,46 @@ namespace FlowKit.Unity
                 Stride = strideBytes,
                 Capacity = initialCapacity,
                 Buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, initialCapacity, strideBytes),
+                Owned = true,
             };
 
             _buffers.Add(name, entry);
             _registered.Add(name);
+        }
+
+        /// <summary>
+        /// 挂载一块外部拥有的缓冲区：绑进这个 kernel，但释放与扩容都不归本桥管。
+        /// 用于多个桥共享同一块缓冲（一个 kernel 一个桥，缓冲只有一块）。
+        /// </summary>
+        /// <param name="name">shader 属性名。</param>
+        /// <param name="buffer">外部建好的缓冲，Target 由调用方决定，桥不检查。</param>
+        /// <param name="strideBytes">单个元素的字节数，用于 SetData / Read 的类型校验。</param>
+        public void Attach(string name, GraphicsBuffer buffer, int strideBytes)
+        {
+            ThrowIfDisposed();
+            if (string.IsNullOrEmpty(name))
+                throw new ArgumentException("缓冲区名不能为空。", nameof(name));
+            if (buffer == null)
+                throw new ArgumentNullException(nameof(buffer), $"{Prefix}要挂载的缓冲区「{name}」是 null。");
+            if (strideBytes <= 0)
+                throw new ArgumentOutOfRangeException(nameof(strideBytes), "元素字节数必须大于 0。");
+            if (_buffers.ContainsKey(name))
+                throw new FlowException($"{Prefix}缓冲区「{name}」已经注册过。");
+
+            var entry = new BufferEntry
+            {
+                Stride = strideBytes,
+                Capacity = buffer.count,
+                Buffer = buffer,
+                Owned = false,
+            };
+
+            _buffers.Add(name, entry);
+            _registered.Add(name);
+
+            // 已经 Bind 过就直接绑上去，省得调用方还要记得重绑。
+            if (_shader != null && _kernel >= 0)
+                SetBufferImpl(name, buffer);
         }
 
         /// <summary>
@@ -102,6 +189,13 @@ namespace FlowKit.Unity
             if (!needNew)
                 return;
 
+            // 挂载进来的缓冲归外部所有：桥不能悄悄换掉，否则拥有者手里还是旧的那块，
+            // 两边指向不同显存，读出来的数据永远对不上。
+            if (!entry.Owned)
+                throw new FlowException(
+                    $"{Prefix}缓冲区「{name}」是挂载的（归外部所有），容量只有 {entry.Capacity} 个，" +
+                    $"要放到 {capacity} 个请由拥有者重建后重新 Attach。");
+
             if (entry.Buffer != null)
             {
                 entry.Buffer.Release();
@@ -112,7 +206,7 @@ namespace FlowKit.Unity
             entry.Capacity = capacity;
 
             if (_shader != null && _kernel >= 0)
-                _shader.SetBuffer(_kernel, name, entry.Buffer);
+                SetBufferImpl(name, entry.Buffer);
         }
 
         /// <summary>
@@ -128,6 +222,7 @@ namespace FlowKit.Unity
             for (int i = 0; i < _registered.Count; i++)
             {
                 var entry = _buffers[_registered[i]];
+                if (!entry.Owned) continue;          // 挂载的归外部放
                 if (entry.Buffer == null) continue;
                 entry.Buffer.Release();
                 entry.Buffer = null;
@@ -224,19 +319,39 @@ namespace FlowKit.Unity
         public void SetInt(string name, int value)
         {
             ThrowIfDisposed();
-            RequireShader().SetInt(name, value);
+            var shader = RequireShader();
+            if (_cmd != null) _cmd.SetComputeIntParam(shader, name, value);
+            else shader.SetInt(name, value);
         }
 
         public void SetFloat(string name, float value)
         {
             ThrowIfDisposed();
-            RequireShader().SetFloat(name, value);
+            var shader = RequireShader();
+            if (_cmd != null) _cmd.SetComputeFloatParam(shader, name, value);
+            else shader.SetFloat(name, value);
         }
 
         public void SetVector(string name, Vector4 value)
         {
             ThrowIfDisposed();
-            RequireShader().SetVector(name, value);
+            var shader = RequireShader();
+            if (_cmd != null) _cmd.SetComputeVectorParam(shader, name, value);
+            else shader.SetVector(name, value);
+        }
+
+        /// <summary>
+        /// 传一组 Vector4。着色器侧要声明成定长数组（如 <c>float4 _Planes[6]</c>）。
+        /// 数组长度必须和着色器侧完全一致：GPU 按声明长度分配常量位置，
+        /// 传少了后面几个读到垃圾值，传多了多出来的写进邻居的槽位，行为未定义。
+        /// </summary>
+        public void SetVectorArray(string name, Vector4[] values)
+        {
+            ThrowIfDisposed();
+            if (values == null) throw new ArgumentNullException(nameof(values), "数组不能为 null。");
+            var shader = RequireShader();
+            if (_cmd != null) _cmd.SetComputeVectorArrayParam(shader, name, values);
+            else shader.SetVectorArray(name, values);
         }
 
         // ===================== 派发与读回 =====================
@@ -253,7 +368,8 @@ namespace FlowKit.Unity
                 throw new ArgumentOutOfRangeException(nameof(elementCount), "元素数必须大于 0。");
 
             int groups = (elementCount + _groupSizeX - 1) / _groupSizeX;
-            shader.Dispatch(_kernel, groups, 1, 1);
+            if (_cmd != null) _cmd.DispatchCompute(_shader, _kernel, groups, 1, 1);
+            else _shader.Dispatch(_kernel, groups, 1, 1);
         }
 
         /// <summary>同步读回前 count 个元素，返回新数组。</summary>
@@ -308,6 +424,7 @@ namespace FlowKit.Unity
             for (int i = 0; i < _registered.Count; i++)
             {
                 var entry = _buffers[_registered[i]];
+                if (!entry.Owned) continue;          // 挂载的归外部放
                 if (entry.Buffer != null)
                 {
                     entry.Buffer.Release();
@@ -320,11 +437,23 @@ namespace FlowKit.Unity
             _shader = null;
             _kernelName = null;
             _kernel = -1;
+            _cmd = null;
         }
 
         // ===================== 内部 =====================
 
         private string Prefix => string.IsNullOrEmpty(_label) ? string.Empty : _label + "：";
+
+        /// <summary>
+        /// 绑一块缓冲到当前 kernel。录制模式下走命令缓冲，否则直接绑。
+        /// </summary>
+        private void SetBufferImpl(string name, GraphicsBuffer buffer)
+        {
+            if (_shader == null || _kernel < 0) return;
+
+            if (_cmd != null) _cmd.SetComputeBufferParam(_shader, _kernel, name, buffer);
+            else _shader.SetBuffer(_kernel, name, buffer);
+        }
 
         private BufferEntry Require(string name)
         {
@@ -352,7 +481,7 @@ namespace FlowKit.Unity
                 string name = _registered[i];
                 var buffer = _buffers[name].Buffer;
                 if (buffer == null) continue;   // ReleaseBuffers 之后还没重建，跳过
-                _shader.SetBuffer(_kernel, name, buffer);
+                SetBufferImpl(name, buffer);
             }
         }
 

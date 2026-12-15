@@ -2,6 +2,35 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.10.0] - 2026-12-15
+
+把 `ComputeShaderBridge` 从"立刻执行"扩展出**录制模式**与**共享缓冲挂载**，让编排之外的渲染管线内部计算（草地的剔除、烘焙）也能复用同一个桥，同时把 0.7.0 之后积压的文档账一次做平。
+
+### Added
+
+- **`ComputeShaderBridge.Begin(ComputeCommandBuffer)` / `End()` / `IsRecording`**：录制窗口。窗口内 `SetBuffer` / `SetInt` / `SetFloat` / `SetVector` / `SetVectorArray` / `Dispatch` 全部改为把命令录进 `ctx.cmd`，由 RenderGraph 统一提交；`SetData` / `Read` 不在窗口内使用（桥不检查，靠调用方保证）。`End()` 必须在 `SetRenderFunc` 末尾调用，漏调会让 `_cmd` 悬空到下一帧。
+- **`ComputeShaderBridge.Attach(name, buffer, strideBytes)`**：挂载一块**外部拥有**的缓冲。`ReleaseBuffers` / `Dispose` 跳过它，`EnsureCapacity` 不替你扩容（不够直接抛）。用于"一块缓冲被多个 kernel 读写、一桥一 kernel"的场景，避免重复 new / 重复释放。
+- **`ComputeShaderBridge.SetVectorArray(name, Vector4[])`**：传一组 `Vector4`；shader 侧写成定长数组，两边长度必须一致。立即与录制模式都支持。
+- **`FlowKit.Unity` 依赖 `com.unity.render-pipelines.core`**：`FlowKit.Unity.asmdef` 增加 `Unity.RenderPipelines.Core.Runtime` 引用；`package.json` 声明 `"com.unity.render-pipelines.core": "17.6.0"`，`unity` 下限调到 `6000.6`。`Runtime/Core` 仍是零引擎依赖。
+- **`Docs/开发规范.md` §5.6 增「录制模式与共享缓冲」**；附录 A 增「Inspector 与子类字段」；附录 C 补草地现状。
+
+### Changed
+
+- **`ComputeShaderBridge` 内部 `SetBuffer` 统一走 `SetBufferImpl`**：录制模式写命令缓冲，立即模式仍写 `ComputeShader`。
+- **`Docs/开发规范.md` 同步 0.7+ 实际行为**：跨帧切点可落在步骤内的 `yield return null`（1.1 节第 3 条）；`ComputeShaderBridge` 不做异步读回的理由改为"桥的 `Read` 同步阻塞"（5.6）；编辑器驱动的驱动范围与装配失败恢复两处按代码修正（附录 A）；开头的版本号跟进到 0.10.0。
+- `README.md`：版本 0.7.1 → 0.10.0；用例数 22 → 40；修正 `StopContinuous()` 语义（代码是 `AbortRun` 放弃当前轮，不是跑完）；重写「跨帧切点」的旧限制；补「录制模式与共享缓冲」一节与 `Runtime/Unity` 的依赖说明；验证路径注明 embedded 副本没有 `tests/`。
+
+### Fixed
+
+- **0.7.0 声称删掉的 `StepBase.OnSuspendAborted()` 实际仍在**（`StepBase` 保留声明、`Pipeline.AbortRun` 仍调 `NotifySuspendAborted`）。本次真正移除，并把手工 `Suspend()` 的注释改成现行迭代器语义（游标留在 yield 后，不再"重进 Run、自己存进度"）。
+- **装配失败后的恢复路径**：`Build()` 成功时恢复 `enabled = true`；Play 模式下右键 "FlowKit / 重新装配" 重建成功后，`Continuous` 自动 `StartContinuous()`。此前失败时组件被禁用、重建成功也不恢复启用、Continuous 更不会重新起跑，附录 A 写的恢复路径实际走不通。
+- `README.md` 与 `开发规范.md` 中与代码相反的旧描述：`StopContinuous` 语义、`Run` 是"没有让位点的同步函数"、"跨帧只能切在步骤之间"、附录 A 的 `OnDisable` 释放范围。
+
+### 验证
+
+- `dotnet build FlowKit.csproj -c Release` 通过；`dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj -c Release` **40 项全通过**（原 40 项无回归；Core 用例不覆盖 `Runtime/Unity`）。
+- `Runtime/Unity` 层（录制模式、`Attach`、`DrawExtraFields`）随 Terrainq 工程在 Unity 6000.6.5f1 / URP 17.6.0 下编译并经草地流程实测；`Runtime/Unity` 不进 `dotnet` 构建，CI 也不覆盖，改动这里必须进 Unity 验证。
+
 ## [0.9.1] - 2026-12-10
 
 面板不再漏画宿主子类自己声明的字段。一个只有三十行的补丁，省掉以后每次"我加了 public 字段，为什么面板上没有"的排查。
@@ -218,9 +247,11 @@
 
 ### 待办（PENDING）
 
-- [ ] **文档维护**：`Docs/开发规范.md` 是唯一口径。框架行为一变（`Runtime/` 的类、生命周期时序、异常类型、分帧语义），**同一次改动里**同步更新对应章节——附录 A 的行为速查最容易漏。
-- [ ] **发版同步**：`CHANGELOG.md` 的 Added / Changed / Fixed 写全，`package.json`、`README.md`「版本」、`开发规范.md` 开头的版本号三处一起跟进。
-- [ ] **上游描述核对**：README 的「目录结构」与「自己验证」按实际仓库写；Unity 工程里的包副本没有 `tests/` 与 `FlowKit.csproj`，那边需要注明或补齐。
+> 2026-12-15：以下三项已在 0.10.0 处理（版本号三处统一为 0.10.0；README 的验证路径已注明 embedded 副本没有 `tests/`，自测在本仓库跑）。后续发版仍按这三条维护。
+
+- [x] **文档维护**：`Docs/开发规范.md` 是唯一口径。框架行为一变（`Runtime/` 的类、生命周期时序、异常类型、分帧语义），**同一次改动里**同步更新对应章节——附录 A 的行为速查最容易漏。
+- [x] **发版同步**：`CHANGELOG.md` 的 Added / Changed / Fixed 写全，`package.json`、`README.md`「版本」、`开发规范.md` 开头的版本号三处一起跟进。
+- [x] **上游描述核对**：README 的「目录结构」与「自己验证」按实际仓库写；Unity 工程里的包副本没有 `tests/` 与 `FlowKit.csproj`，那边需要注明或补齐。
 
 ## [0.4.0] - 2026-11-28
 

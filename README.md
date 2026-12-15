@@ -26,7 +26,7 @@ Unity 用的多步流程编排包。你要跑一段"先算 A，再用 A 算 B"�
 Package Manager → Add package from git URL：
 
 ```
-https://github.com/2963547775/FlowKit.git#v0.7.1
+https://github.com/2963547775/FlowKit.git#v0.10.0
 ```
 
 或者把仓库拷进 `Packages/` 当 embedded package。
@@ -97,8 +97,8 @@ float pct = p.Progress;    // 0~1，给进度条
 
 ```csharp
 host.StartContinuous();                          // 或把 mode 设成 Continuous，Start 里自动起
-host.TickContinuous(Time.unscaledTimeAsDouble, 8); // 每帧调一次；PipelineHost 自己调，编辑器由驱动调
-host.StopContinuous();
+host.TickContinuous(Time.unscaledTimeAsDouble, 8); // 每帧调一次（只对 mode == Continuous 生效）；PipelineHost 自己调，编辑器由驱动调
+host.StopContinuous();                           // 放弃正在跑的那一轮并停下
 ```
 
 时间预算是**步骤级**的，不过步骤内部也能加密切点：
@@ -113,12 +113,12 @@ p.RunSlice(8);   // 跑几步，累计超过 8ms 就停；返回 Completed / Sus
 
 | 成员 | 含义 |
 |---|---|
-| `StartContinuous()` / `StopContinuous()` | 起停。停之前已经在跑的那一轮会跑完 |
+| `StartContinuous()` / `StopContinuous()` | 起停。`StopContinuous()` 会 `AbortRun()` 放弃正在跑的那一轮，下次 `StartContinuous()` 从新一轮开始 |
 | `IsContinuousActive` / `IsPaused` / `IsStoppedByError` | 连续运行状态 |
 | `RoundCount` | 已推了几轮 |
 | `RequestUpdate()` | 步骤请求 `HaltUntilUpdate` 之后，用它恢复 |
 
-编辑器模式下（没进 Play）也走同一套：`Editor/PipelineHostEditorDriver.cs` 用 `EditorApplication.update` 当心跳，负责装配、推进、以及在域重载 / 进 Play / 退出编辑器时释放。`PipelineHost` 自己不加 `[ExecuteAlways]`，生命周期一行没动。开关在 `Tools/FlowKit/编辑器驱动`。
+编辑器模式下（没进 Play）也走同一套：`Editor/PipelineHostEditorDriver.cs` 用 `EditorApplication.update` 当心跳，负责装配并推进 `mode == Continuous` 的启用宿主，以及在域重载 / 进 Play / 退出编辑器时释放。`PipelineHost` 自己不加 `[ExecuteAlways]`，生命周期一行没动。开关在 `Tools/FlowKit/编辑器驱动`。
 
 ## 步骤控制流程
 
@@ -250,6 +250,30 @@ if (TerrainSlots.World.TryGet(out TerrainWorld world)) { ... }
 
 宿主 Inspector 底部有一块「全局槽（进程级）」折叠面板，列出每条槽的写者与发布距今，带一个手动清空按钮（编辑器预览不走 `RuntimeInitializeOnLoadMethod`，需要这个出口）。设计取舍见 `Docs/全局槽方案.md`。
 
+## 渲染管线的每帧计算：录制模式与共享缓冲
+
+`ComputeShaderBridge` 默认是"立刻执行"：`Bind` / `SetXxx` / `Dispatch` 直接作用到 `ComputeShader` 上，适合"算完立刻读回"的步骤。在 RenderGraph 的 `SetRenderFunc` 里**不能**这么用——绕过 `ctx.cmd` 直接派发，RenderGraph 看不到这条命令，不知道该在哪插屏障、哪块显存此刻能不能重建，表现是偶发数据错乱，不报错。
+
+```csharp
+builder.SetRenderFunc(static (Data d, ComputeGraphContext ctx) =>
+{
+    bridge.Begin(ctx.cmd);          // 切进录制模式
+    bridge.SetVector("_TileOrigin", d.origin);
+    bridge.Dispatch(count);          // 只录命令，不执行
+    bridge.End();                    // 必须调
+});
+```
+
+| 成员 | 说明 |
+|---|---|
+| `Begin(ComputeCommandBuffer)` / `End()` / `IsRecording` | 录制窗口。窗口内 `SetBuffer` / `SetInt` / `SetFloat` / `SetVector` / `SetVectorArray` / `Dispatch` 只录命令；`SetData` / `Read` 不要在这个窗口里调（命令还没提交，读到的是上一次的结果） |
+| `Attach(name, buffer, strideBytes)` | 挂载一块**外部拥有**的缓冲：绑定照常，`ReleaseBuffers` / `Dispose` 跳过它，`EnsureCapacity` 不够时直接抛。多个桥共享同一块缓冲时用（一桥一 kernel，而一块缓冲常被几个 kernel 读写） |
+| `SetVectorArray(name, values)` | 传一组 `Vector4`；shader 侧写成定长数组（如 `float4 _Planes[6]`），两边长度必须一致 |
+
+`End()` 漏调的后果：桥跨帧复用，`_cmd` 会留着上一帧那个已经失效的命令缓冲，下一帧在别处 `Dispatch` 才抛异常，报错点离原因很远。
+
+`FlowKit.Unity` 因此依赖 `com.unity.render-pipelines.core`（`ComputeCommandBuffer` 在这个包里），`package.json` 已声明 `"com.unity.render-pipelines.core": "17.6.0"`；验证环境是 Unity 6000.6.5f1 / URP 17.6.0。`Runtime/Core` 仍是零引擎依赖。
+
 ## 流程资产
 
 不想在每个 `PipelineHost` 上重复配步骤时，把清单存成 `FlowAsset`：
@@ -321,23 +345,28 @@ tests/           纯 C# 自测，dotnet run 即可
 
 ## 自己验证
 
+仓库里带纯 C# 自测，CI 会跑：
+
 ```bash
 dotnet build FlowKit.csproj
 dotnet run --project tests/FlowKit.Tests/FlowKit.Tests.csproj
 ```
 
-22 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、`Run()` 收尾、重复 BeginRun、Abort 后重跑、装配失败后解绑复生、跨轮残留值、阶段视图对外可读、可选读（无产出者 / 不参与排序 / 不残留）。
+40 个用例：链式、乱序注册、环、缺失、重复产出、空槽、越权写入、生命周期、多实例、实例复用、报告、分帧逐阶段、分帧批量、`Run()` 收尾、重复 BeginRun、Abort 后重跑、装配失败后解绑复生、跨轮残留值、阶段视图对外可读、可选读、迭代器切片、全局槽（发布 / 覆盖 / 抢写 / 撤牌 / 半装配 / 快照 / 清空）、`ConsumeExternal` 等。
+
+> 作为 embedded 包拷进 Unity 工程时通常只带 `Runtime/`、`Editor/`、`Docs/`，没有 `tests/` 与 `FlowKit.csproj`；要跑自测请回到本仓库。`Runtime/Unity` 与 `Editor` 依赖 UnityEngine / UnityEditor，不参与 `dotnet` 构建，只在 Unity 里编译与手测。
 
 ## 已知限制
 
 - **步骤里别放要持久保存的配置。** `Steps` 字段用的是 `[SerializeReference]`，脚本重新编译后这些实例可能被重建，实例上的字段值保不住。要在面板里配参数，放到 `PipelineHost` 的普通字段上，或者放到 ScriptableObject 里，用 `BuildContext()` 递进去。
-- **跨帧的切点在步骤之间。** 已经开始的步骤一定跑完，一个步骤内部没法暂停；单步耗时超过预算时它照样独占那一帧。`AcrossFrames` 的粒度是阶段，`Continuous` 的粒度是步骤，两者都切不进步骤内部。
+- **步骤内能不能切，看有没有 `yield return null`。** `Run` 是迭代器，框架在每个 yield 处查切片预算；没写 yield 的长循环仍是一整块，单步超预算时照样独占一帧。`AcrossFrames` 的粒度是阶段，`Continuous` 走 `RunSlice`，可以切进写了 yield 的步骤内部。
 - **`Pipeline` 不跨线程。** 一个 `Pipeline` 实例只能在一处被 `Run`；把它挪到后台线程没意义——步骤里多数操作（GPU 派发、Mesh、Renderer）本来就只有主线程能用。
+- **Unity 层需要 Render Pipelines Core。** `Runtime/Unity` 的 `ComputeShaderBridge` 录制模式用到 `ComputeCommandBuffer`，`FlowKit.Unity.asmdef` 引用 `Unity.RenderPipelines.Core.Runtime`，`package.json` 声明了 `com.unity.render-pipelines.core` 依赖。`Runtime/Core` 不依赖任何引擎程序集。
 - `Runtime/Unity` 与 `Editor` 两层都在 `6000.6.5f1` 的 `UnityEngine.dll` / `UnityEditor.dll` 上编译通过（0 警告 0 错误）。
 
 ## 版本
 
-当前 `0.7.1`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
+当前 `0.10.0`。1.0 之前 API 可能变，破坏性改动写进 `CHANGELOG.md`。
 
 ## License
 

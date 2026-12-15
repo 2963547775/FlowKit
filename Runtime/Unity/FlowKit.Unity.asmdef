@@ -2,7 +2,8 @@
     "name": "FlowKit.Unity",
     "rootNamespace": "FlowKit.Unity",
     "references": [
-        "FlowKit"
+        "FlowKit",
+        "Unity.RenderPipelines.Core.Runtime"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

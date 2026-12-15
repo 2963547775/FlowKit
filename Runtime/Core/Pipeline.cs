@@ -741,12 +741,9 @@ namespace FlowKit
         /// <summary>放弃本轮，下次 BeginRun 从头开始。已写入的值会留到下一轮被覆盖。</summary>
         public Pipeline AbortRun()
         {
-            // 半途那一步：迭代器要 Dispose（让它的 finally 有机会跑），
-            // 它自己存的额外状态由 OnSuspendAborted 清。
-            StepBase suspendedStep = _suspendedStep;
+            // 半途那一步：迭代器要 Dispose，让它的 finally 有机会跑。
             _suspendedStep = null;
             DisposeStepIterator();
-            suspendedStep?.NotifySuspendAborted();
 
             _running = false;
             _cursor = 0;

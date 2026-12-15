@@ -289,13 +289,15 @@ namespace FlowKit
         }
 
         /// <summary>
-        /// 让出执行权，但本轮继续留着：游标停在步，下次 slice 从这一步重新进 Run，
-        /// 你上次存下的进度就是它的起点。典型用法是循环里查 <see cref="IsOverdue"/> 然后调它。
+        /// 手工请求挂起：本轮不结束，游标留在这一步，下一次 slice 从当前 yield 后面继续。
+        /// 平时不用调它——在长循环里写 <c>yield return null</c>，框架会在每个 yield 处按
+        /// 切片预算自动挂起；只有"不是时间原因、这次就到这"时才手工调。
         ///
         /// 三条规则：
-        /// 1. 调完必须立刻 return——它不会中断当前方法，后面的代码照跑。
-        /// 2. 挂起之后不允许 Emit（框架会抛）。进度存在字段里，成品等做完再交。
-        /// 3. 同步运行（Run / RunAll）里没有"下一次"，请求会被忽略并置 SuspendWasRejected。
+        /// 1. 调完必须立刻 <c>yield return null</c> 让出执行权（已完成就 <c>yield break</c>）——
+        ///    它不会中断当前方法，后面的代码照跑，跑到下一个 yield 才真正停下。
+        /// 2. 挂起之后不允许 Emit / Publish（框架会抛）。成品等真正做完再交。
+        /// 3. 同步运行（Run / RunAll 与无限预算入口）里没有"下一次"，请求会被忽略并置 SuspendWasRejected。
         /// </summary>
         protected void Suspend(string reason = null)
         {
@@ -309,13 +311,6 @@ namespace FlowKit
 
             _suspendRequested = true;
         }
-
-        /// <summary>
-        /// 本轮被 AbortRun 放弃时调用。步骤要把自己存的游标、半成品清回起始态，
-        /// 否则下一轮醒来会以为前半段已经做完，直接跳过。
-        /// 默认空实现：没有游标的步骤不用管。
-        /// </summary>
-        protected virtual void OnSuspendAborted() { }
 
         // ===================== 生命周期 =====================
 
@@ -353,8 +348,6 @@ namespace FlowKit
 
         /// <summary>本次进入是否请求过挂起但被拒（同步运行）。</summary>
         internal bool SuspendRejected => _suspendRejected;
-
-        internal void NotifySuspendAborted() => OnSuspendAborted();
 
         internal void SetupInternal() => Setup();
 
