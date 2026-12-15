@@ -189,6 +189,9 @@ namespace FlowKit.Editor
 
             EditorGUILayout.PropertyField(serializedObject.FindProperty("logReportOnComplete"));
 
+            // 宿主子类自己声明的字段（框架不认识的那些）补画在这里
+            DrawExtraFields();
+
             // 菜单回调设下的类型，在这里插入
             if (_pendingAdd != null)
             {
@@ -329,6 +332,44 @@ namespace FlowKit.Editor
             }
 
             steps.GetArrayElementAtIndex(idx).managedReferenceValue = instance;
+        }
+
+        // ============================ 子类字段 ============================
+
+        /// <summary>已经由本面板亲手画过的字段，补画时要跳过。</summary>
+        private static readonly string[] KnownFields =
+        {
+            "m_Script", "asset", "_steps", "mode", "stagesPerFrame",
+            "roundsPerFrame", "frameBudgetMs", "roundInterval", "logReportOnComplete",
+        };
+
+        /// <summary>
+        /// 把宿主子类自己声明的字段补画出来。
+        ///
+        /// 本面板是手写的，字段一个个 PropertyField 硬编码画，所以子类新加的字段（比如
+        /// SurfaceHost 的相机槽）默认永远不出现——现象是"明明写了 public 字段，面板上没有"，
+        /// 而且很容易被误判成没编译。这里统一兜底：除已画的几个之外，顶层字段一律画出来。
+        /// 只取顶层（propertyPath 带点的是嵌套或数组元素，交给 PropertyField 自己展开）。
+        /// </summary>
+        private void DrawExtraFields()
+        {
+            SerializedProperty it = serializedObject.GetIterator();
+            bool any = false;
+
+            while (it.NextVisible(true))
+            {
+                if (it.propertyPath.IndexOf('.') >= 0) continue;
+                if (Array.IndexOf(KnownFields, it.name) >= 0) continue;
+
+                if (!any)
+                {
+                    EditorGUILayout.Space(4);
+                    EditorGUILayout.LabelField("宿主设置", EditorStyles.boldLabel);
+                    any = true;
+                }
+
+                EditorGUILayout.PropertyField(it, true);
+            }
         }
 
         // ============================ 运行状态（只读） ============================

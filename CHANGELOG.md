@@ -2,6 +2,25 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.1] - 2026-12-10
+
+面板不再漏画宿主子类自己声明的字段。一个只有三十行的补丁，省掉以后每次"我加了 public 字段，为什么面板上没有"的排查。
+
+起因是 `SurfaceHost` 加了个可选的相机槽 `cameraOverride`，字段写了、编译也过了，Inspector 上却什么都没有——因为 `PipelineHostInspector` 的字段是硬编码一个个 `PropertyField` 画的，框架不认识的字段一律不画。子类字段本来是 Demo 的常态，这个口子必须补。
+
+### Added
+
+- **`PipelineHostInspector.DrawExtraFields()`**：遍历序列化属性，把除 `asset` / `_steps` / `mode` / `stagesPerFrame` / `roundsPerFrame` / `frameBudgetMs` / `roundInterval` / `logReportOnComplete` 之外的**顶层**字段补画在「宿主设置」块里。嵌套与数组元素交给 `PropertyField` 自己展开，不重复处理。
+- **`Docs/开发规范.md` 补一行**：新增宿主字段不用再改面板。
+
+### 未做
+
+- 不给子类开放面板扩展点（`OnExtraFieldsGUI` 之类）。真有定制需求再按具体场景加，不做用不上的钩子。
+
+### 验证
+
+- `Runtime` + `Editor` 对 `UnityEngine.dll` / `UnityEditor.dll` 编译，**0 错误 0 警告**。
+
 ## [0.9.0] - 2026-12-10
 
 把 0.8.0 只做了一半的全局槽补完：让消费者能**声明**依赖，并且能**看见**注册表。
